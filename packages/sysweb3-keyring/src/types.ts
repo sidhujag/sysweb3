@@ -443,6 +443,7 @@ export interface IKeyringManager {
   ) => Promise<{ address: string; paymentCommitment: string; publicKey: string }>;
   generateP2MRPaymentBackup: () => Promise<{
     backup: string;
+    paymentDerivationIndex: number;
     publicKey: string;
   }>;
   utf8Error: boolean;
@@ -589,6 +590,7 @@ interface IValidateZprvResponse {
 
 export interface IKeyringAccountState<TSmartAccountMetadata = any> {
   paymentCommitment?: string;
+  paymentDerivationIndex?: number;
   address: string;
   balances: IKeyringBalances;
   id: number;

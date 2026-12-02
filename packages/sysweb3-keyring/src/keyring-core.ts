@@ -27,7 +27,8 @@ const SLH_DSA_PARAMETER_SET = 'SLH-DSA-SHA2-128-24';
 
 import { currentVaultRefusals } from './current-vault-refusal';
 import {
-  generateP2MRPaymentBackup,
+  p2mrPaymentBackupFromSeed,
+  paymentAddressForPublicKey,
   paymentP2MRNetwork,
   previewP2MRPaymentBackup,
   signP2MRPaymentPsbt,
@@ -2304,7 +2305,7 @@ export class KeyringCore<
   public isSeedValid = (seedPhrase: string) =>
     BIP84.validateMnemonic(seedPhrase);
 
-  public createNewSeed = (wordCount = 12) => {
+  public createNewSeed = (wordCount = 24) => {
     if (![12, 15, 18, 21, 24].includes(wordCount)) {
       throw new RangeError('Unsupported BIP39 word count');
     }
@@ -2607,8 +2608,50 @@ export class KeyringCore<
 
   public async generateP2MRPaymentBackup() {
     if (!this.isUnlocked()) throw new Error('Wallet must be unlocked');
-    paymentP2MRNetwork(this.getVault().activeNetwork);
-    return generateP2MRPaymentBackup();
+    const vault = this.getVault();
+    const { genesisHash, hrp } = paymentP2MRNetwork(vault.activeNetwork);
+    const mnemonic = this.getDecryptedMnemonic().normalize('NFKD');
+    if (!this.isSeedValid(mnemonic))
+      throw new Error('Seed-backed P2MR payments require a valid wallet phrase. You can import a separately backed-up payment key.');
+    const imported = Object.values<IKeyringAccountState>(vault.accounts[KeyringAccountType.Imported]);
+    const used = new Set(imported.map((account) => account.paymentDerivationIndex));
+    const revision = this.privateRecordSessionRevision;
+    const assertCurrent = () => {
+      if (!this.isUnlocked() || revision !== this.privateRecordSessionRevision ||
+          paymentP2MRNetwork(this.getVault().activeNetwork).genesisHash !== genesisHash)
+        throw new Error('Payment account creation context changed');
+    };
+    const root = CryptoJS.PBKDF2(mnemonic, 'mnemonic', {
+      hasher: CryptoJS.algo.SHA512,
+      iterations: 2048,
+      keySize: 512 / 32,
+    });
+    try {
+      // Every child requires the secret BIP39 seed. The network and payment-only
+      // domain separate this branch from ECDSA, Sentry roles and SLH session keys.
+      for (let index = 0; index <= imported.length; index++) {
+        if (used.has(index)) continue;
+        const path = `PALI/P2MR/SLH-DSA-SHAKE-128s/payment/v1/${genesisHash}/account/${index}/receive/0`;
+        const child = CryptoJS.HmacSHA512(path, root);
+        const seed = new Uint8Array(48);
+        try {
+          for (let i = 0; i < seed.length; i++)
+            seed[i] = child.words[i >>> 2] >>> (24 - 8 * (i % 4));
+          const key = await p2mrPaymentBackupFromSeed(seed);
+          assertCurrent();
+          const address = paymentAddressForPublicKey(genesisHash, hrp, key.publicKey);
+          // A separately restored backup may already occupy this deterministic child.
+          if (!this.accountAddressExists(vault.accounts, address))
+            return { ...key, paymentDerivationIndex: index };
+        } finally {
+          seed.fill(0);
+          child.words.fill(0);
+        }
+      }
+      throw new Error('Payment account index unavailable');
+    } finally {
+      root.words.fill(0);
+    }
   }
 
   // Import a WIF on UTXO networks and force legacy P2PKH address/type.

@@ -54,7 +54,7 @@ describe('KeyringManager Initialization', () => {
       const seed = keyringManager.createNewSeed();
 
       expect(seed).toBeDefined();
-      expect(seed.split(' ')).toHaveLength(12);
+      expect(seed.split(' ')).toHaveLength(24);
       expect(keyringManager.isSeedValid(seed)).toBe(true);
     });
 

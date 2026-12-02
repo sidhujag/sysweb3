@@ -118,6 +118,21 @@ export async function generateP2MRPaymentBackup(): Promise<{
   const seed = new Uint8Array(48);
   globalThis.crypto.getRandomValues(seed);
   try {
+    return await p2mrPaymentBackupFromSeed(seed);
+  } finally {
+    seed.fill(0);
+  }
+}
+
+/** Encode a payment-only 48-byte SLH keygen seed as a Core purpose-8 backup. */
+export async function p2mrPaymentBackupFromSeed(input: Uint8Array): Promise<{
+  backup: string;
+  publicKey: string;
+}> {
+  if (!(input instanceof Uint8Array) || input.length !== 48)
+    fail('INVALID_KEY', 'Expected a 48-byte payment keygen seed');
+  const seed = input.slice();
+  try {
     const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
     const key = slh_dsa_shake_128s.keygen(seed);
     try {
