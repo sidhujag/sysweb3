@@ -64,7 +64,7 @@ describe('KeyringManager Initialization', () => {
         const keyring = createTestKeyring();
         const randomValues = jest.spyOn(webcrypto, 'getRandomValues');
         const phrase = keyring.createNewSeed(wordCount);
-        const expectedWords = wordCount ?? 12;
+        const expectedWords = wordCount ?? 24;
         expect(randomValues).toHaveBeenCalledTimes(1);
         expect(randomValues.mock.calls[0][0]).toHaveLength(
           (expectedWords / 3) * 4
