@@ -3,6 +3,7 @@ import { findUtxoCoinByRegistration } from '@sidhujag/sysweb3-network/cjs/coin-u
 import {
   decodeP2MRPaymentBackup,
   generateP2MRPaymentBackup,
+  paymentP2MRKeyCommitment,
   paymentP2MRLeafHash,
   paymentP2MRRoot,
   sentryP2MRAddress,
@@ -36,11 +37,12 @@ export function paymentP2MRNetwork(network: INetwork): {
 export async function previewP2MRPaymentBackup(
   encoded: string,
   network: INetwork
-): Promise<{ address: string; publicKey: string }> {
+): Promise<{ address: string; paymentCommitment: string; publicKey: string }> {
   const { genesisHash, hrp } = paymentP2MRNetwork(network);
   const { publicKey } = await decodeP2MRPaymentBackup(encoded);
   return {
     address: sentryP2MRAddress(paymentP2MRRoot(genesisHash, publicKey), hrp),
+    paymentCommitment: paymentP2MRKeyCommitment(genesisHash, publicKey),
     publicKey,
   };
 }

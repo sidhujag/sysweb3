@@ -3931,7 +3931,7 @@ export class KeyringCore<
     if (privKey.startsWith('syspqkey1:')) {
       if (options?.utxoAddressType)
         throw new Error('A P2MR payment backup already fixes its address type');
-      const { address } = await previewP2MRPaymentBackup(
+      const { address, paymentCommitment } = await previewP2MRPaymentBackup(
         privKey,
         vault.activeNetwork
       );
@@ -3941,6 +3941,7 @@ export class KeyringCore<
       return {
         ...initialActiveImportedAccountState,
         address,
+        paymentCommitment,
         label: label || `Imported ${id + 1}`,
         id,
         balances: { syscoin: 0, ethereum: 0 },

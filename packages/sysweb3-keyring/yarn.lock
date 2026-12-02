@@ -384,8 +384,8 @@
 
 "@sidhujag/sysweb3-sentry@0.1.4":
   version "0.1.4"
-  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-sentry/-/sysweb3-sentry-0.1.4.tgz#30fe903ad0e07c750004791b7c1e9c00b40e5535"
-  integrity sha512-aev2IxAszJSwIkSBaKxLn9sLFbOq0cNZxJJHRu3uoIN47eOHof5BMaLpDAjV/BWCC707ustSJPm1jTF7upW86g==
+  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-sentry/-/sysweb3-sentry-0.1.4.tgz#117866a53759f778cf648d96014ebe3261f3eab1"
+  integrity sha512-Q0plaUQd2z4xc+nD12m4FqNEKTELQusC0Q+2AqAOiIJojx4xFa8koWGLOyt5O8p188QR4oYdb26b8lJiB3XC7g==
   dependencies:
     "@noble/curves" "2.4.0"
     "@noble/hashes" "2.4.0"

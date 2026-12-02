@@ -440,7 +440,7 @@ export interface IKeyringManager {
   importTrezorAccount: (label?: string) => Promise<IKeyringAccountState>;
   previewP2MRPaymentBackup: (
     encoded: string
-  ) => Promise<{ address: string; publicKey: string }>;
+  ) => Promise<{ address: string; paymentCommitment: string; publicKey: string }>;
   generateP2MRPaymentBackup: () => Promise<{
     backup: string;
     publicKey: string;
@@ -588,6 +588,7 @@ interface IValidateZprvResponse {
 }
 
 export interface IKeyringAccountState<TSmartAccountMetadata = any> {
+  paymentCommitment?: string;
   address: string;
   balances: IKeyringBalances;
   id: number;

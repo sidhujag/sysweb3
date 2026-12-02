@@ -67,15 +67,29 @@ export function sentryP2MRRoot(
   if (!Object.prototype.hasOwnProperty.call(rolePolicy, role))
     fail('INVALID_ROLE', 'Unknown P2MR authority role');
   const genesis = hashBytes(genesisHash, 'genesis hash');
+  const commitment = slhKeyCommitment(genesis, role, publicKey);
+  return authorityRoot(genesis, role, commitment, leafVersion);
+}
+
+function slhKeyCommitment(genesis: Uint8Array, role: SentryP2MRRole, publicKey: string): Uint8Array {
   const key = fromHex(publicKey, 'SLH public key', 32);
   if (!nonzero(key)) fail('INVALID_KEY', 'SLH public key cannot be zero');
   const policy = rolePolicy[role];
-  const commitment = taggedHash(
+  return taggedHash(
     'Syscoin/P2MR/SLH128s/' + policy.tag + '/v1',
     genesis,
     key
   );
-  return authorityRoot(genesis, role, commitment, leafVersion);
+}
+
+export function paymentP2MRKeyCommitment(genesisHash: string, publicKey: string): string {
+  return hex(slhKeyCommitment(hashBytes(genesisHash, 'genesis hash'), 'payment', publicKey));
+}
+
+export function paymentP2MRRootFromCommitment(genesisHash: string, commitmentHex: string): string {
+  const commitment = fromHex(commitmentHex, 'payment key commitment', 32);
+  if (!nonzero(commitment)) fail('INVALID_KEY', 'Payment key commitment cannot be zero');
+  return authorityRoot(hashBytes(genesisHash, 'genesis hash'), 'payment', commitment, SENTRY_SLH_P2MR_LEAF_VERSION);
 }
 
 /** Ordinary payment keys use a separate leaf and key commitment from Sentry keys. */
@@ -85,13 +99,7 @@ export function paymentP2MRRoot(genesisHash: string, publicKey: string): string 
 
 function paymentSpendLeaf(genesisHash: string, publicKey: string): Uint8Array {
   const genesis = hashBytes(genesisHash, 'genesis hash');
-  const key = fromHex(publicKey, 'SLH public key', 32);
-  if (!nonzero(key)) fail('INVALID_KEY', 'SLH public key cannot be zero');
-  const commitment = taggedHash(
-    'Syscoin/P2MR/SLH128s/PaymentKey/v1',
-    genesis,
-    key
-  );
+  const commitment = slhKeyCommitment(genesis, 'payment', publicKey);
   return concat(Uint8Array.of(0x53), vector(genesis), vector(commitment), Uint8Array.of(0xac));
 }
 
