@@ -18,11 +18,24 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
-          mirror="$RUNNER_TEMP/sysweb3-review-packages"
-          mkdir -p "$mirror"
-          filename=$(npm pack --silent --pack-destination "$mirror")
-          mv "$mirror/$filename" "$mirror/@$filename"
-          printf 'yarn-offline-mirror "%s"\n' "$mirror" >> ../sysweb3-keyring/.yarnrc
+          npm pack --json --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/sentry-pack.json"
+          # Use the checkout artifact for source CI. Keep release checksums in the committed lockfile.
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const [pack] = JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'sentry-pack.json')));
+          const tarball = path.join(process.env.RUNNER_TEMP, pack.filename);
+          const lockPath = '../sysweb3-keyring/yarn.lock';
+          const lock = fs.readFileSync(lockPath, 'utf8');
+          const header = JSON.stringify(pack.name + '@' + pack.version) + ':';
+          const entries = lock.split('\n\n');
+          const entry = entries.findIndex(block => block.startsWith(header + '\n'));
+          if (entry < 0) throw new Error('Packed Sentry version does not match the keyring lockfile');
+          entries[entry] = entries[entry]
+            .replace(/^  resolved .+$/m, '  resolved ' + JSON.stringify('file:' + tarball + '#' + pack.shasum))
+            .replace(/^  integrity .+$/m, '  integrity ' + pack.integrity);
+          fs.writeFileSync(lockPath, entries.join('\n\n'));
+          NODE
       - name: Install keyring source-test dependencies
         run: |
           for package in sysweb3-core sysweb3-network sysweb3-utils sysweb3-keyring; do
