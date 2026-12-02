@@ -26,6 +26,12 @@ const SLH_DSA_SETUP_SECRET_HEX_LENGTH = 64;
 const SLH_DSA_PARAMETER_SET = 'SLH-DSA-SHA2-128-24';
 
 import { currentVaultRefusals } from './current-vault-refusal';
+import {
+  generateP2MRPaymentBackup,
+  paymentP2MRNetwork,
+  previewP2MRPaymentBackup,
+  signP2MRPaymentPsbt,
+} from './payment-p2mr';
 import { isHexString } from './ethers-v6';
 import {
   assertHardwareOperationCurrent,
@@ -2592,6 +2598,19 @@ export class KeyringCore<
     return importedAccount;
   }
 
+  /** Preview the selected network's P2MR address without importing the key. */
+  public async previewP2MRPaymentBackup(encoded: string) {
+    if (!this.isUnlocked()) throw new Error('Wallet must be unlocked');
+    const network = this.getVault().activeNetwork;
+    return previewP2MRPaymentBackup(encoded, network);
+  }
+
+  public async generateP2MRPaymentBackup() {
+    if (!this.isUnlocked()) throw new Error('Wallet must be unlocked');
+    paymentP2MRNetwork(this.getVault().activeNetwork);
+    return generateP2MRPaymentBackup();
+  }
+
   // Import a WIF on UTXO networks and force legacy P2PKH address/type.
   // Keeps it as a single-address Imported account, storing the address in both xpub and address.
 
@@ -3172,6 +3191,18 @@ export class KeyringCore<
 
       if (this.isZprv(decrypted)) {
         signerForUse = this.createFreshUTXOSigner(decrypted, accountId);
+      } else if (decrypted.startsWith('syspqkey1:')) {
+        const accountAddress =
+          vault.accounts[KeyringAccountType.Imported][accountId].address;
+        signerForUse = {
+          sign: (psbt: Psbt) =>
+            signP2MRPaymentPsbt(
+              psbt,
+              decrypted,
+              vault.activeNetwork,
+              accountAddress
+            ),
+        };
       } else {
         // Treat as WIF single-address signer wrapper exposing sign(psbt)
         const network = vault.activeNetwork;
@@ -3897,6 +3928,31 @@ export class KeyringCore<
   ) {
     const vault = this.getVault();
     const { accounts } = vault;
+    if (privKey.startsWith('syspqkey1:')) {
+      if (options?.utxoAddressType)
+        throw new Error('A P2MR payment backup already fixes its address type');
+      const { address } = await previewP2MRPaymentBackup(
+        privKey,
+        vault.activeNetwork
+      );
+      if (this.accountAddressExists(accounts, address))
+        throw new Error('Account already exists on your Wallet.');
+      const id = this.getNextAccountId(accounts[KeyringAccountType.Imported]);
+      return {
+        ...initialActiveImportedAccountState,
+        address,
+        label: label || `Imported ${id + 1}`,
+        id,
+        balances: { syscoin: 0, ethereum: 0 },
+        isImported: true,
+        xprv: this.withSecureData((sessionPwd) =>
+          CryptoJS.AES.encrypt(privKey, sessionPwd).toString()
+        ),
+        // Single-address accounts use their address for lookup and change.
+        xpub: address,
+        assets: { syscoin: [], ethereum: [] },
+      } as IKeyringAccountState;
+    }
     let importedAccountValue: {
       address: string;
       privateKey: string;

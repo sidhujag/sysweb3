@@ -438,6 +438,13 @@ export interface IKeyringManager {
   decryptSLHDSASessionState: (cipherText: string) => string;
   encryptSLHDSASessionState: (plainText: string) => string;
   importTrezorAccount: (label?: string) => Promise<IKeyringAccountState>;
+  previewP2MRPaymentBackup: (
+    encoded: string
+  ) => Promise<{ address: string; publicKey: string }>;
+  generateP2MRPaymentBackup: () => Promise<{
+    backup: string;
+    publicKey: string;
+  }>;
   utf8Error: boolean;
   validateZprv: (
     zprv: string,

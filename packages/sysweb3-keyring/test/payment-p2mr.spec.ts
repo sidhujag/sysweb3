@@ -1,0 +1,141 @@
+import { INetworkType } from '@sidhujag/sysweb3-network';
+import {
+  generateP2MRPaymentBackup,
+  paymentP2MRLeafHash,
+  paymentP2MRRoot,
+  verifyP2MRLeafSignature,
+} from '@sidhujag/sysweb3-sentry/p2mr';
+import { Psbt, Transaction } from 'bitcoinjs-lib';
+import * as varuint from 'varuint-bitcoin';
+
+import {
+  paymentP2MRNetwork,
+  previewP2MRPaymentBackup,
+  signP2MRPaymentPsbt,
+} from '../src/payment-p2mr';
+
+const network = {
+  kind: INetworkType.Syscoin,
+  currency: 'sys',
+  chainId: 57,
+  slip44: 57,
+  label: 'Syscoin Mainnet',
+  url: 'https://example.invalid',
+};
+
+function witnessStack(serialized: Uint8Array): Buffer[] {
+  let offset = 0;
+  const count = varuint.decode(serialized);
+  offset += count.bytes;
+  const result: Buffer[] = [];
+  for (let index = 0; index < Number(count.bigintValue); index++) {
+    const length = varuint.decode(serialized, offset);
+    offset += length.bytes;
+    result.push(
+      Buffer.from(
+        serialized.subarray(offset, offset + Number(length.bigintValue))
+      )
+    );
+    offset += Number(length.bigintValue);
+  }
+  expect(offset).toBe(serialized.length);
+  return result;
+}
+
+test('signs a P2MR payment against every authenticated parent', async () => {
+  const generated = await generateP2MRPaymentBackup();
+  const { genesisHash } = paymentP2MRNetwork(network);
+  const address = await previewP2MRPaymentBackup(generated.backup, network);
+  const script = Buffer.from(
+    `5220${paymentP2MRRoot(genesisHash, generated.publicKey)}`,
+    'hex'
+  );
+  const previous = new Transaction();
+  previous.addInput(Buffer.alloc(32, 7), 0xffffffff);
+  previous.addOutput(script, 100000n);
+  const psbt = new Psbt();
+  psbt.addInput({
+    hash: previous.getHash(),
+    index: 0,
+    nonWitnessUtxo: previous.toBuffer(),
+    witnessUtxo: { script, value: 100000n },
+  });
+  psbt.addOutput({
+    script: Buffer.from('0014' + '11'.repeat(20), 'hex'),
+    value: 90000n,
+  });
+
+  const signed = await signP2MRPaymentPsbt(
+    psbt,
+    generated.backup,
+    network,
+    address.address
+  );
+  const witness = witnessStack(signed.data.inputs[0]!.finalScriptWitness!);
+  expect(witness.map((item) => item.length)).toEqual([7856, 32, 68, 33]);
+  const digest = Transaction.fromBuffer(
+    Buffer.from(signed.data.globalMap.unsignedTx.toBuffer())
+  ).hashForWitnessV1(
+    0,
+    [script],
+    [100000n],
+    Transaction.SIGHASH_DEFAULT,
+    Buffer.from(paymentP2MRLeafHash(genesisHash, generated.publicKey), 'hex')
+  );
+  await expect(
+    verifyP2MRLeafSignature(
+      0xc2,
+      witness[1]!,
+      digest,
+      witness[0]!,
+      new TextEncoder().encode('SYS_P2MR_SLH128S_SPEND_V1')
+    )
+  ).resolves.toBe(true);
+  expect(signed.extractTransaction().ins[0]!.witness).toHaveLength(4);
+});
+
+test('refuses a missing or inconsistent parent and another network', async () => {
+  const generated = await generateP2MRPaymentBackup();
+  const address = await previewP2MRPaymentBackup(generated.backup, network);
+  const { genesisHash } = paymentP2MRNetwork(network);
+  const script = Buffer.from(
+    `5220${paymentP2MRRoot(genesisHash, generated.publicKey)}`,
+    'hex'
+  );
+  const previous = new Transaction();
+  previous.addInput(Buffer.alloc(32, 8), 0xffffffff);
+  previous.addOutput(script, 100000n);
+  const makePsbt = (parent?: Buffer, value = 100000n) => {
+    const psbt = new Psbt();
+    psbt.addInput({
+      hash: previous.getHash(),
+      index: 0,
+      ...(parent ? { nonWitnessUtxo: parent } : {}),
+      witnessUtxo: { script, value },
+    });
+    psbt.addOutput({
+      script: Buffer.from('0014' + '22'.repeat(20), 'hex'),
+      value: 90000n,
+    });
+    return psbt;
+  };
+  await expect(
+    signP2MRPaymentPsbt(makePsbt(), generated.backup, network, address.address)
+  ).rejects.toThrow(/complete previous transaction/);
+  await expect(
+    signP2MRPaymentPsbt(
+      makePsbt(previous.toBuffer(), 99000n),
+      generated.backup,
+      network,
+      address.address
+    )
+  ).rejects.toThrow(/conflicts with its parent/);
+  await expect(
+    signP2MRPaymentPsbt(
+      makePsbt(previous.toBuffer()),
+      generated.backup,
+      { ...network, chainId: 5700, slip44: 1 },
+      address.address
+    )
+  ).rejects.toThrow(/selected network/);
+});
