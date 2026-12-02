@@ -121,6 +121,15 @@ The service API supports current legacy update-service payload v3 and PQ PR
 #609 payload v4. Historical service payloads v1/v2 fail closed. Other management
 operations use the separate role-aware API below, never a service signature.
 
+The separate `./p2mr` export has local payment helpers:
+`generateP2MRPaymentBackup`, `decodeP2MRPaymentBackup`, `paymentP2MRRoot`, `paymentP2MRLeafHash`, and
+`signP2MRPaymentDigest`. The payment backup is network-independent, while the
+root commits the selected chain genesis. The digest signer is a low-level
+wallet primitive: its caller must compute the BIP341 script-path
+`SIGHASH_DEFAULT` digest using all verified prevouts and the approved payment.
+It must not expose this signing method to a dapp or sign a caller-provided
+digest without that transaction check.
+
 ## Role-aware management API
 
 Separate `SentryManagementRequest` keeps the public envelope shape above but

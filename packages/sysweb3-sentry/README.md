@@ -5,7 +5,7 @@ The package implements service/NEVM updates for active BLS payload v3
 and the PQ payload v4 in Core PR #609, plus external-collateral registration,
 owner/registrar updates, revocation and PQ global-operator enrollment/rotation.
 It is not an Ethereum signer, a smart-account
-SLH signer, a node-hosting client, or an arbitrary-hash signing interface.
+SLH signer, a node-hosting client, or a dapp-facing arbitrary-hash signer.
 
 See [INTERFACE.md](./INTERFACE.md) for the frozen public envelope. Secrets are
 accepted only by local key-import/signing functions, never by request validation.
@@ -120,3 +120,21 @@ returns the Core funding-voter envelope containing the opening and SLH signature
 
 See `INTERFACE.md` for exact request/response contracts and the distinction
 between Core's signed fields and the wallet-enforced network/node envelope.
+
+## Ordinary P2MR payments
+
+The `./p2mr` export also supports Core's separate payment key role. A local
+wallet can create a fresh payment backup with `generateP2MRPaymentBackup`,
+using the platform's secure random generator, or parse an existing
+`syspqkey1:` payment backup with
+`decodeP2MRPaymentBackup`, derive its network-specific root with
+`paymentP2MRRoot`, and encode it with `sentryP2MRAddress`. The backup itself
+does not name a network; the wallet must obtain the genesis hash and address
+prefix from its own selected chain.
+
+`signP2MRPaymentDigest` returns Core's four-item payment witness for a
+BIP341 script-path `SIGHASH_DEFAULT` digest. The wallet must first derive that
+digest from the approved transaction and the exact raw previous transactions
+for **all** inputs. It must verify each previous transaction ID and amount,
+and must never pass in a digest supplied by a dapp or remote peer. Its caller
+must also budget the full 7,856-byte SLH signature when choosing the fee.
