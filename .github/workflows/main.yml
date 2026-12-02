@@ -14,37 +14,8 @@ jobs:
           node-version-file: '.nvmrc'
       - name: Install pinned Yarn
         run: npm install --global yarn@1.22.22 --ignore-scripts
-      - run: yarn install --frozen-lockfile
-      - name: Pack the checkout's Sentry SDK for keyring tests
-        working-directory: packages/sysweb3-sentry
-        run: |
-          npm ci --ignore-scripts
-          npm run build
-          npm pack --json --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/sentry-pack.json"
-          # Use the checkout artifact for source CI. Keep release checksums in the committed lockfile.
-          node <<'NODE'
-          const fs = require('node:fs');
-          const path = require('node:path');
-          const [pack] = JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'sentry-pack.json')));
-          const tarball = path.join(process.env.RUNNER_TEMP, pack.filename);
-          const lockPath = '../sysweb3-keyring/yarn.lock';
-          const lock = fs.readFileSync(lockPath, 'utf8');
-          const header = JSON.stringify(pack.name + '@' + pack.version) + ':';
-          const entries = lock.split('\n\n');
-          const entry = entries.findIndex(block => block.startsWith(header + '\n'));
-          if (entry < 0) throw new Error('Packed Sentry version does not match the keyring lockfile');
-          entries[entry] = entries[entry]
-            .replace(/^  resolved .+$/m, '  resolved ' + JSON.stringify('file:' + tarball + '#' + pack.shasum))
-            .replace(/^  integrity .+$/m, '  integrity ' + pack.integrity);
-          fs.writeFileSync(lockPath, entries.join('\n\n'));
-          NODE
-      - name: Install keyring source-test dependencies
-        run: |
-          for package in sysweb3-core sysweb3-network sysweb3-utils sysweb3-keyring; do
-            yarn --cwd "packages/$package" install --frozen-lockfile --ignore-scripts
-          done
-      - name: Build and stage reviewed workspace dependencies
-        run: node scripts/stage-workspace-packages.cjs
+      - name: Build and install the checkout dependencies for keyring source tests
+        run: bash scripts/prepare-keyring-source-ci.sh "$RUNNER_TEMP"
       - run: |
           touch .env
           echo SEED_LAW_COOK=${{ secrets.SEED_LAW_COOK }} >> .env
@@ -163,6 +134,7 @@ jobs:
         with:
           name: reviewed-sdk-${{ github.event.pull_request.head.sha }}
           path: |
+            ${{ runner.temp }}/sidhujag-sysweb3-utils-*.tgz
             ${{ runner.temp }}/sidhujag-sysweb3-sentry-*.tgz
             ${{ runner.temp }}/sidhujag-sysweb3-keyring-*.tgz
           if-no-files-found: error
