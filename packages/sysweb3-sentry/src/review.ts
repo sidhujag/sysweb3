@@ -1,5 +1,6 @@
 import {
   MAX_MONEY,
+  MAX_STANDARD_TX_WEIGHT,
   MAX_STRIPPED_TX_BYTES,
   Reader,
   amount,
@@ -74,7 +75,7 @@ export function validateSentryOperationRequest(
   if (request.version !== 1 || request.operation !== 'updateService')
     fail('UNSUPPORTED_OPERATION', 'Unsupported Sentry request');
   const chain = validateChain(request.chain);
-  const transactionHex = hex(fromHex(request.transactionHex, 'transaction'));
+  const transactionHex = hex(fromHex(request.transactionHex, 'transaction', undefined, MAX_STANDARD_TX_WEIGHT));
   const tx = decodeSentryTransaction(transactionHex);
   const { payload } = locateServicePayload(tx);
   if (payload.version !== (chain.era === 'pq-v4' ? 4 : 3))

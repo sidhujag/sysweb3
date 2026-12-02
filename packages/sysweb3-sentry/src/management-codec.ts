@@ -1,6 +1,7 @@
 import { bech32, bech32m, base58check } from '@scure/base';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
+  MAX_STANDARD_TX_WEIGHT,
   Reader,
   amount,
   concat,
@@ -520,7 +521,7 @@ function validateManagement(
     era: c.era,
   } as SentryChain;
   const operation = v.operation as SentryManagementRequest['operation'],
-    transactionHex = hex(fromHex(v.transactionHex));
+    transactionHex = hex(fromHex(v.transactionHex, 'transaction', undefined, MAX_STANDARD_TX_WEIGHT));
   const { payload } = managementPayload(transactionHex, operation, ownerDraft);
   const isGlobal =
     operation === 'registerOperator' || operation === 'rotateOperator';

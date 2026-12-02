@@ -59,6 +59,10 @@ test('capabilities distinguish active legacy BLS v3 and PQ v4; no opaque hash AP
 
 test('unsigned legacy service request reviews exact NEVM change, funding and payload', async () => {
   const { request, context } = await legacyFixture();
+  const feeSigned = decodeSentryTransaction(request.transactionHex);
+  feeSigned.inputs[0].witness = Array(14).fill('00'.repeat(7856));
+  const transactionHex = hex(encodeTransaction(feeSigned));
+  assert.equal(validateSentryOperationRequest({ ...request, transactionHex }).transactionHex, transactionHex);
   const review = reviewSentryOperation(request, context);
   assert.equal(review.feeSatoshis, '2000');
   assert.deepEqual(review.changes.nevmAddress, {
