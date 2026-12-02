@@ -7,6 +7,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v3
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v3
         with:
           node-version-file: '.nvmrc'
@@ -145,3 +147,22 @@ jobs:
             test/unit/keyring-manager/import-watchonly.spec.ts \
             test/unit/keyring-manager/watch-descriptor-lifecycle.spec.ts \
             test/unit/utils/watch-descriptor.spec.ts
+
+      - name: Pack reviewed SDKs for downstream PR checks
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/p2mr-payment-keyring'
+        working-directory: packages/sysweb3-keyring
+        env:
+          REVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff --quiet "$REVIEW_HEAD" HEAD -- :/
+          node ../../scripts/package/copy.js
+          npm pack ./dist --pack-destination "$RUNNER_TEMP"
+      - name: Make the source-test packages available to Pali
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/p2mr-payment-keyring'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: reviewed-sdk-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/sidhujag-sysweb3-sentry-*.tgz
+            ${{ runner.temp }}/sidhujag-sysweb3-keyring-*.tgz
+          if-no-files-found: error
