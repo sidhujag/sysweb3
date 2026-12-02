@@ -159,10 +159,13 @@ independent `approvedCollateralScript` in trusted wallet context. When inspectio
 `requiresRegisteredCollateral`, resolve the node’s registered collateral outpoint
 independently and supply its raw transaction in `registeredCollateralTransactionHex`.
 The SDK can reuse the same raw transaction from the fee inputs. Review checks the
-transaction ID and output index before releasing an owner opening. During the
-preparation era, P2MR payouts, funding inputs and change require the locally
+transaction ID and output index before releasing an owner opening. A newly selected
+P2MR payout, P2MR funding input or P2MR change output requires the locally
 verified `allowOwnerPreparation` flag. Core reports this next-block status in
-`protx_capabilities` as `preparationActive`.
+`protx_capabilities` as `preparationActive`. An update may keep the identical registered payee.
+`readSentryCollateralOutput(raw, outpoint)` verifies the transaction ID and
+returns the selected output. For bounded transport, `stripSentryCollateralWitness(raw, outpoint)`
+performs the same check and returns the witness-stripped transaction with the same ID.
 
 An unsigned TX82 or TX86 draft for an enrolled owner can omit its opening.
 `isSentryOwnerDraft`, `inspectSentryOwnerDraft` and `reviewSentryOwnerDraft`

@@ -21,7 +21,7 @@ import {
   managementPayload,
   managementPayloadBytes,
 } from '../dist/management-codec.js';
-import { hex } from '../dist/bytes.js';
+import { displayHash, hash256, hex } from '../dist/bytes.js';
 import {
   GENESIS,
   PRO_TX,
@@ -155,6 +155,45 @@ test('legacy existing-collateral registration binds message to actual payload an
     true
   );
   assert.equal(matchesSentryManagementIntent(req, candidate), true);
+  const historical = decodeSentryTransaction(f.collateral);
+  const raw = encodeTransaction({
+    ...historical,
+    outputs: [
+      ...Array(256).fill({ valueSatoshis: '1', scriptHex: PAYOUT }),
+      historical.outputs[0],
+    ],
+  });
+  const batchOutpoint = { txid: displayHash(hash256(raw)), vout: 256 };
+  const batchRegistration = buildSentryRegistration({
+    chain: f.chain,
+    inputs,
+    outputs,
+    collateralOutpoint: batchOutpoint,
+    service: f.node.service,
+    ownerKeyId: f.node.ownerKeyId,
+    votingKeyId: f.node.votingKeyId,
+    operatorPublicKey: f.operatorKey.publicKey,
+    payoutScript: PAYOUT,
+    operatorRewardBasisPoints: 250,
+  });
+  const batchContext = {
+    ...f.context,
+    registration: {
+      ...f.context.registration,
+      collateralVout: 256,
+      collateralTransactionHex: hex(raw),
+    },
+  };
+  assert.equal(
+    (
+      await signSentryManagementOperation(
+        batchRegistration,
+        batchContext,
+        f.collateralKey
+      )
+    ).complete,
+    true
+  );
   assert.throws(
     () =>
       reviewSentryManagementOperation(req, {
@@ -243,6 +282,23 @@ test('registration and registrar payouts require an active P2MR preparation phas
     ],
   ]) {
     const request = build(p2mrPayout);
+    const withRegisteredPayout = {
+      ...f.context,
+      node: { ...f.context.node, payoutScript: p2mrPayout },
+      allowOwnerPreparation: false,
+    };
+    if (request.operation === 'updateRegistrar') {
+      assert.equal(
+        reviewSentryManagementOperation(request, withRegisteredPayout)
+          .authorizations.length,
+        1
+      );
+    } else {
+      assert.throws(
+        () => reviewSentryManagementOperation(request, withRegisteredPayout),
+        { code: 'P2MR_PAYOUT_INACTIVE' }
+      );
+    }
     assert.throws(() => reviewSentryManagementOperation(request, f.context), {
       code: 'P2MR_PAYOUT_INACTIVE',
     });
@@ -752,6 +808,7 @@ test('funded P2MR registration requires the wallet-selected collateral script an
   const ctx = {
     ...f.context,
     chain,
+    allowOwnerPreparation: true,
     approvedCollateralScript: target,
     registration: { collateralVout: 0, requiredCollateralSatoshis: '998000' },
   };
@@ -760,6 +817,14 @@ test('funded P2MR registration requires the wallet-selected collateral script an
     0
   );
   assert.equal(await verifySentryManagementOperation(request, ctx), true);
+  assert.throws(
+    () =>
+      reviewSentryManagementOperation(request, {
+        ...ctx,
+        allowOwnerPreparation: false,
+      }),
+    { code: 'P2MR_FUNDING_INACTIVE' }
+  );
   assert.throws(
     () =>
       reviewSentryManagementOperation(request, {
@@ -836,5 +901,36 @@ test('rollover binds the registered outpoint, exact collateral amount and approv
         ctx
       ),
     /entire registered collateral/
+  );
+  const historical = decodeSentryTransaction(f.collateral);
+  const raw = encodeTransaction({
+    ...historical,
+    outputs: [
+      ...Array(256).fill({ valueSatoshis: '1', scriptHex: PAYOUT }),
+      historical.outputs[0],
+    ],
+  });
+  const outpoint = { txid: displayHash(hash256(raw)), vout: 256 };
+  const node = { ...f.node, collateralOutpoint: outpoint };
+  const batchRollover = buildSentryRegistrarUpdate({
+    ...options,
+    node,
+    inputs: [...inputs, outpoint],
+  });
+  const historyContext = {
+    ...ctx,
+    node,
+    previousTransactions: [funding, hex(raw)],
+    registeredCollateralTransactionHex: undefined,
+  };
+  assert.equal(
+    (
+      await signSentryManagementOperation(
+        batchRollover,
+        historyContext,
+        f.ownerKey
+      )
+    ).complete,
+    true
   );
 });

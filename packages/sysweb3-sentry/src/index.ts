@@ -1,6 +1,10 @@
 export * from './types.js';
 export { SentryValidationError } from './bytes.js';
 export {
+  readSentryCollateralOutput,
+  stripSentryCollateralWitness,
+} from './historical-outputs.js';
+export {
   buildSentryServiceUpdate,
   decodeSentryTransaction,
   estimateSentrySignedVBytes,

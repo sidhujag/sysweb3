@@ -1,5 +1,9 @@
 import { ripemd160 } from '@noble/hashes/legacy.js';
 import { sha256 } from '@noble/hashes/sha2.js';
+import {
+  findSentryCollateralOutput,
+  readSentryCollateralOutput,
+} from './historical-outputs.js';
 
 import {
   concat,
@@ -11,7 +15,6 @@ import {
   hex,
   integerBytes,
   nonzero,
-  uint,
   vector,
 } from './bytes.js';
 import {
@@ -133,26 +136,16 @@ function checkRegisteredCollateral(
       'MISSING_COLLATERAL',
       'The registered collateral outpoint is required'
     );
-  const txid = outpoint.txid.toLowerCase();
-  const index = uint(outpoint.vout, 32, 'registered collateral output index');
   const supplied = context.registeredCollateralTransactionHex;
-  const tx =
+  const output =
     supplied !== undefined
-      ? decodeSentryTransaction(supplied)
-      : context.previousTransactions
-          .map(decodeSentryTransaction)
-          .find((t) => t.txid === txid);
-  if (!tx)
+      ? readSentryCollateralOutput(supplied, outpoint)
+      : findSentryCollateralOutput(context.previousTransactions, outpoint);
+  if (!output)
     fail(
       'MISSING_COLLATERAL',
       'The registered collateral transaction is required'
     );
-  if (tx.txid !== txid || !tx.outputs[index])
-    fail(
-      'COLLATERAL_MISMATCH',
-      'Transaction does not match the registered collateral outpoint'
-    );
-  const output = tx.outputs[index];
   const script = output.scriptHex;
   if (/^5220[0-9a-f]{64}$/.test(script)) {
     const genesis = context.chain.genesisHash;
@@ -297,7 +290,11 @@ function reviewManagement(
         p.kind === 'rotateOperator' ||
         p.kind === 'revoke')
   );
-  if (p.kind === 'register' || p.kind === 'updateRegistrar')
+  if (
+    p.kind === 'register' ||
+    (p.kind === 'updateRegistrar' &&
+      hex(p.payoutScript) !== context.node?.payoutScript.toLowerCase())
+  )
     checkP2MRActivation(hex(p.payoutScript), context, 'payout');
   const isRollover = p.kind === 'updateRegistrar' && !!p.collateralRollover;
   const fee = reviewFunding(
@@ -538,18 +535,22 @@ function reviewManagement(
         'Wallet must independently fetch registration collateral'
       );
     const internal = !nonzero(fromHex(p.collateralTxid));
-    const collateralTx = internal
-      ? tx
-      : decodeSentryTransaction(c.collateralTransactionHex ?? '');
-    if (
-      (!internal && collateralTx.txid !== p.collateralTxid) ||
-      c.collateralVout !== p.collateralVout
-    )
+    if (c.collateralVout !== p.collateralVout)
       fail(
         'COLLATERAL_MISMATCH',
         'Registration points to another collateral output'
       );
-    const collateral = collateralTx.outputs[p.collateralVout];
+    if (!internal && c.collateralTransactionHex === undefined)
+      fail(
+        'MISSING_COLLATERAL',
+        'Wallet must independently fetch registration collateral'
+      );
+    const collateral = internal
+      ? tx.outputs[p.collateralVout]
+      : readSentryCollateralOutput(c.collateralTransactionHex!, {
+          txid: p.collateralTxid,
+          vout: p.collateralVout,
+        });
     if (
       !collateral ||
       collateral.valueSatoshis !== c.requiredCollateralSatoshis

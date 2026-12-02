@@ -860,6 +860,7 @@ test('owner approval checks the registered collateral and incumbent voter before
   });
   const rolloverContext = {
     ...ctx,
+    allowOwnerPreparation: true,
     approvedCollateralScript: replacement,
     previousTransactions: [vectors.fundingTransaction, reusedCollateral],
   };

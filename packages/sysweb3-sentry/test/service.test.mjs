@@ -86,6 +86,15 @@ test('service operator can start using a P2MR payout once preparation is active'
     ),
     { code: 'P2MR_PAYOUT_INACTIVE' }
   );
+  const unchanged = {
+    ...context,
+    node: { ...context.node, operatorPayoutScript: payout },
+    allowOwnerPreparation: false,
+  };
+  assert.equal(
+    reviewSentryOperation(next, unchanged).changes.operatorPayoutScript.next,
+    payout
+  );
   const prepared = { ...context, allowOwnerPreparation: true };
   assert.equal(
     reviewSentryOperation(next, prepared).changes.operatorPayoutScript.next,
