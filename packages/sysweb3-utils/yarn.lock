@@ -1146,9 +1146,9 @@ co@^4.6.0:
   resolved "https://registry.yarnpkg.com/co/-/co-4.6.0.tgz#6ea6bdf3d853ae54ccb8e47bfa0bf3f9031fb184"
   integrity sha512-QVb0dM5HvG+uaxitm8wONl7jltx8dqhfU33DcqtOZcLSVIKSDDLDi7+0LbAKiyI8hD9u42m2YxXSkMGWThaecQ==
 
-"coinselectsyscoin@git+https://github.com/syscoin/coinselectsyscoin.git#01121ffc5ba45caa00dae96564ace717a94fc06c":
+"coinselectsyscoin@git+https://github.com/syscoin/coinselectsyscoin.git#f2e274841ceabe7928b85089eac6420a99442374":
   version "1.1.12"
-  resolved "git+https://github.com/syscoin/coinselectsyscoin.git#01121ffc5ba45caa00dae96564ace717a94fc06c"
+  resolved "git+https://github.com/syscoin/coinselectsyscoin.git#f2e274841ceabe7928b85089eac6420a99442374"
   dependencies:
     bn.js "^5.2.4"
 
@@ -3060,9 +3060,9 @@ supports-preserve-symlinks-flag@^1.0.0:
   resolved "https://registry.yarnpkg.com/supports-preserve-symlinks-flag/-/supports-preserve-symlinks-flag-1.0.0.tgz#6eda4bd344a3c94aea376d4cc31bc77311039e09"
   integrity sha512-ot0WnXS9fgdkgIcePe6RHNk1WA8+muPa6cSjeR3V8K27q9BB1rTE3R1p7Hv0z1ZyAc8s6Vvv8DIyWf681MAt0w==
 
-"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#cbdc9d05b353d8bbf5246c2dcdfefa99838630af":
+"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#ca3ff40fe4d273ced008302b13f9d29ac3337b26":
   version "2.0.0"
-  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#cbdc9d05b353d8bbf5246c2dcdfefa99838630af"
+  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#ca3ff40fe4d273ced008302b13f9d29ac3337b26"
   dependencies:
     "@bitcoinerlab/secp256k1" "^1.2.0"
     axios "^1.18.1"
@@ -3076,18 +3076,18 @@ supports-preserve-symlinks-flag@^1.0.0:
     eth-object "https://github.com/syscoin/eth-object.git"
     eth-proof "^2.1.6"
     ethers "^6.17.0"
-    syscointx-js "git+https://github.com/syscoin/syscointx-js.git#56d9469cbd48d18cc9d44d496fb76774f1a2cae6"
+    syscointx-js "git+https://github.com/syscoin/syscointx-js.git#b6bdf6b2a007e31d9a620b6d05ebe887217d1501"
     varuint-bitcoin "^2.0.0"
 
-"syscointx-js@git+https://github.com/syscoin/syscointx-js.git#56d9469cbd48d18cc9d44d496fb76774f1a2cae6":
+"syscointx-js@git+https://github.com/syscoin/syscointx-js.git#b6bdf6b2a007e31d9a620b6d05ebe887217d1501":
   version "2.0.0"
-  resolved "git+https://github.com/syscoin/syscointx-js.git#56d9469cbd48d18cc9d44d496fb76774f1a2cae6"
+  resolved "git+https://github.com/syscoin/syscointx-js.git#b6bdf6b2a007e31d9a620b6d05ebe887217d1501"
   dependencies:
     "@bitcoinerlab/secp256k1" "^1.2.0"
     bitcoin-ops "^1.4.1"
     bitcoinjs-lib "^7.0.5"
     bn.js "^5.2.4"
-    coinselectsyscoin "git+https://github.com/syscoin/coinselectsyscoin.git#01121ffc5ba45caa00dae96564ace717a94fc06c"
+    coinselectsyscoin "git+https://github.com/syscoin/coinselectsyscoin.git#f2e274841ceabe7928b85089eac6420a99442374"
     ecpair "^3.0.1"
     typeforce "^1.18.0"
     varuint-bitcoin "^2.0.0"
