@@ -359,11 +359,29 @@ test('PQ funding binds the registered voting leaf, anchor, key generation and pr
   registered.votingKeyVersion = 4;
   registered.votingKeyActivatedHeight = 1700;
   registered.ownerEnrolledHeight = 1650;
+  registered.ownerCommitment = '12'.repeat(32);
   const result = await signSentryGovernanceVote(
     r,
     c,
     registered.proTxHash,
     signer
+  );
+  const sharedOwner = structuredClone(c);
+  sharedOwner.nodes[0].ownerCommitment = sentryP2MRRoot(
+    c.chain.genesisHash,
+    'owner',
+    signer.publicKey
+  );
+  await assert.rejects(
+    signSentryGovernanceVote(r, sharedOwner, registered.proTxHash, signer),
+    /exposes the current owner/
+  );
+  assert.equal(await verifySentryGovernanceVote(r, sharedOwner, result), false);
+  const missingOwner = structuredClone(c);
+  delete missingOwner.nodes[0].ownerCommitment;
+  assert.throws(
+    () => reviewSentryGovernanceVote(r, missingOwner),
+    /owner commitment/
   );
   const envelope = Buffer.from(result.voteSig, 'base64');
   // Syscoin Core native output from generate-pq-funding-vector.cpp.

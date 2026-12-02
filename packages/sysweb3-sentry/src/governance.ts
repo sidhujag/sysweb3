@@ -63,6 +63,8 @@ export interface SentryGovernanceVoteRequest
 export interface SentryGovernanceVotingNode extends SentryGovernanceVoteNode {
   /** Registered Hash160 on legacy networks, raw voting P2MR root on PQ networks. */
   votingKeyId: string;
+  /** Current owner witness program in script byte order, required for PQ votes. */
+  ownerCommitment?: string;
   votingKeyVersion?: number;
   votingKeyActivatedHeight?: number;
   /** First confirmed owner enrollment, retained across owner rotations. */
@@ -141,6 +143,7 @@ function node(
           'valid',
           ...(signingBlock
             ? [
+                'ownerCommitment',
                 'votingKeyVersion',
                 'votingKeyActivatedHeight',
                 'ownerEnrolledHeight',
@@ -176,6 +179,10 @@ function node(
     return {
       ...result,
       votingKeyId: canonicalHash(n.votingKeyId, 'voting root'),
+      ownerCommitment: canonicalHash(
+        n.ownerCommitment,
+        'current owner commitment'
+      ),
       votingKeyVersion: version,
       votingKeyActivatedHeight: height,
       ownerEnrolledHeight,
@@ -478,6 +485,15 @@ export async function signSentryGovernanceVote(
       ) !== n.votingKeyId
     )
       fail('WRONG_KEY', 'Key does not match the registered voting root');
+    if (
+      sentryP2MRRoot(
+        review.request.chain.genesisHash,
+        'owner',
+        key.publicKey,
+        SENTRY_SLH_P2MR_LEAF_VERSION
+      ) === n.ownerCommitment
+    )
+      fail('KEY_REUSE', 'The voting key exposes the current owner key');
     const secret = fromHex(key.secretKey, 'voting secret', 64);
     try {
       const { slh_dsa_shake_128s } = await import(
@@ -598,6 +614,12 @@ export async function verifySentryGovernanceVote(
       const publicKey = signature.subarray(header.length, header.length + 32);
       if (
         !equal(signature.subarray(0, header.length), header) ||
+        sentryP2MRRoot(
+          review.request.chain.genesisHash,
+          'owner',
+          hex(publicKey),
+          leafVersion
+        ) === n.ownerCommitment ||
         sentryP2MRRoot(
           review.request.chain.genesisHash,
           'voting',

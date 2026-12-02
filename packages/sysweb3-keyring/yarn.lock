@@ -394,8 +394,8 @@
 
 "@sidhujag/sysweb3-utils@1.1.284":
   version "1.1.284"
-  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-utils/-/sysweb3-utils-1.1.284.tgz#751a2edcb86d60817c829bcdcbdf6b81a7a411f0"
-  integrity sha512-EdIEYe0Zszc8qRC3IfS+cCJAFJIS3iQLeCNIQiHmKieR3ki/JWTs1X0mCvn5qWSmMcCE0ya23eINra76lmgVHA==
+  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-utils/-/sysweb3-utils-1.1.284.tgz#a8914351074e2c63a2c5e82332655cbafc1c3be6"
+  integrity sha512-RkCh4bXlfSQKjXNo2ggIf5Vsd9BjO/pVzIEmBxiYRgtmo+TK5lBeAgvenXdQ9wN4ghu1VBwbjYGcyyHrmnXSFQ==
   dependencies:
     "@sidhujag/sysweb3-network" "2.0.1"
     bech32 "^2.0.0"
