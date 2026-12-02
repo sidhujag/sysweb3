@@ -2015,9 +2015,9 @@ supports-color@^7.1.0:
   dependencies:
     has-flag "^4.0.0"
 
-"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#6eed8d563b7389bd9bec30774f30b1bcefeb8114":
+"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#449f09f3b063e71a2f8781eefdf79e521d1d2da5":
   version "2.0.0"
-  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#6eed8d563b7389bd9bec30774f30b1bcefeb8114"
+  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#449f09f3b063e71a2f8781eefdf79e521d1d2da5"
   dependencies:
     "@bitcoinerlab/secp256k1" "^1.2.0"
     axios "^1.18.1"
@@ -2031,12 +2031,12 @@ supports-color@^7.1.0:
     eth-object "https://github.com/syscoin/eth-object.git"
     eth-proof "^2.1.6"
     ethers "^6.17.0"
-    syscointx-js "git+https://github.com/syscoin/syscointx-js.git#bd20257d224aa989cbe04f8913ec13de190f948f"
+    syscointx-js "git+https://github.com/syscoin/syscointx-js.git#56d9469cbd48d18cc9d44d496fb76774f1a2cae6"
     varuint-bitcoin "^2.0.0"
 
-"syscointx-js@git+https://github.com/syscoin/syscointx-js.git#bd20257d224aa989cbe04f8913ec13de190f948f":
+"syscointx-js@git+https://github.com/syscoin/syscointx-js.git#56d9469cbd48d18cc9d44d496fb76774f1a2cae6":
   version "2.0.0"
-  resolved "git+https://github.com/syscoin/syscointx-js.git#bd20257d224aa989cbe04f8913ec13de190f948f"
+  resolved "git+https://github.com/syscoin/syscointx-js.git#56d9469cbd48d18cc9d44d496fb76774f1a2cae6"
   dependencies:
     "@bitcoinerlab/secp256k1" "^1.2.0"
     bitcoin-ops "^1.4.1"
