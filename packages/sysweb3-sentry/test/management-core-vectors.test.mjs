@@ -526,6 +526,19 @@ test('blinded TX82/TX86 owner drafts reveal only the authorized action and local
     );
     assert.throws(() => validateSentryManagementRequest(automatic));
     assert.equal(await verifySentryManagementOperation(automatic, ctx), false);
+    const draftWire = '01000000c2' + '00'.repeat(32);
+    assert.ok(automatic.transactionHex.includes(draftWire));
+    for (const version of ['00', 'c0', 'c3']) {
+      const invalid = {
+        ...automatic,
+        transactionHex: automatic.transactionHex.replace(
+          draftWire,
+          '01000000' + version + '00'.repeat(32)
+        ),
+      };
+      assert.equal(isSentryOwnerDraft(invalid), false);
+      assert.throws(() => reviewSentryOwnerDraft(invalid, ctx), /leaf version/);
+    }
     const initialReview = reviewSentryOwnerDraft(automatic, ctx);
     assert.equal(initialReview.fields.ownerSuccessorMode, 'automatic');
     assert.equal(
@@ -552,6 +565,39 @@ test('blinded TX82/TX86 owner drafts reveal only the authorized action and local
     const opened = bindSentryOwnerDraft(automatic, ctx, local);
     assert.equal(isSentryOwnerDraft(opened), false);
     assert.deepEqual(opened, make(local));
+    const openingWire = '01000000c2' + registration.opening;
+    assert.ok(opened.transactionHex.includes(openingWire));
+    if (opened.operation === 'registerOperator') {
+      const header = '010101' + node.proTxHash;
+      assert.ok(opened.transactionHex.includes(header));
+      for (const invalidHeader of ['020001', '010201', '010001']) {
+        const changed = {
+          ...opened,
+          transactionHex: opened.transactionHex.replace(
+            header,
+            invalidHeader + node.proTxHash
+          ),
+        };
+        assert.throws(() => reviewSentryManagementOperation(changed, ctx));
+        assert.equal(matchesSentryManagementIntent(automatic, changed), false);
+      }
+    }
+    const unknownLeaf = {
+      ...opened,
+      transactionHex: opened.transactionHex.replace(
+        openingWire,
+        '01000000c0' + registration.opening
+      ),
+    };
+    assert.throws(
+      () => reviewSentryManagementOperation(unknownLeaf, ctx),
+      /leaf version/
+    );
+    assert.equal(matchesSentryManagementIntent(automatic, unknownLeaf), false);
+    assert.equal(
+      await verifySentryManagementOperation(unknownLeaf, ctx),
+      false
+    );
     assert.equal(matchesSentryManagementIntent(automatic, opened), true);
     const wrongTx = decodeSentryTransaction(opened.transactionHex);
     wrongTx.outputs[0].valueSatoshis = '997999';

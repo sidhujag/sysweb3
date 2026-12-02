@@ -20,11 +20,12 @@ int main()
     auto signer{slhdsa::GenerateSecretKey(seed)};
     GovernanceAuthorization auth;
     if (!signer || !signer->GetPublicKey(auth.voting_public_key)) return 1;
-    auth.version = GOVERNANCE_FUNDING_AUTHORIZATION_VERSION;
+    auth.signer_type = GovernanceSigner::FUNDING_VOTER;
     auth.pro_tx_hash = member;
     auth.signed_height = 1805;
     auth.signed_block_hash = uint256S("1234567812345678123456781234567812345678123456781234567812345678");
     auth.global_key_version = 4;
+    auth.voting_leaf_version = p2mr::SLH_LEAF_VERSION;
     VotingKeyRecord record;
     record.key_version = 4;
     record.activated_height = 1700;

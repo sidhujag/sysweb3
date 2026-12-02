@@ -152,7 +152,7 @@ An enrolled owner's `pqOwnerRecord.commitment` is the raw 32-byte root.
 `keyVersion` tracks rotations and `derivationNonce` uses Core RPC display
 order. The update provides `pqOwnerOpening`, `pqOwnerCommitment` (the
 successor), and `pqOwnerDerivationNonce`. An automatic successor must match
-the locally derived key for that nonce and the next owner version. A zero
+the locally derived key for that nonce and the next owner version. Every incumbent PQ owner authorization in TX82 and TX86 carries the P2MR leaf version before the opening. The supported version is `0xc2`. Initial enrollment records a root without an opening. A zero
 nonce is an explicit transfer. The voting state stores `pqVotingCommitment`.
 Funding a new collateral output or rolling one over requires the caller's
 independent `approvedCollateralScript` in trusted wallet context.
@@ -239,6 +239,8 @@ Set the chain era to `pq-v4`. The wallet resolves the signing block and
 checks its hash and height against its own chain source. Each trusted node
 supplies the raw voting P2MR root as `votingKeyId`, the registered
 `votingKeyVersion` and `votingKeyActivatedHeight`. The signed digest includes
-the genesis, anchor, sentry, delegate root and version and the vote.
-`voteSig` encodes the 7,962-byte version-2 envelope. The corresponding
-legacy response uses a 65-byte compact signature.
+the genesis, anchor, sentry, delegate version, P2MR leaf version, delegate
+root, activation height and vote.
+`voteSig` encodes the 7,963-byte funding-voter envelope. Its first two bytes identify format
+1 and funding-voter authority 1. The P2MR leaf version precedes the public
+key. A legacy response uses a 65-byte compact signature.

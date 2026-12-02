@@ -33,7 +33,11 @@ import type {
   SentryTxInput,
   SentryTxOutput,
 } from './types.js';
-import { sentryP2MRAddress } from './p2mr.js';
+import {
+  checkSentryP2MRLeafVersion,
+  SENTRY_SLH_P2MR_LEAF_VERSION,
+  sentryP2MRAddress,
+} from './p2mr.js';
 import { serializePQRecord } from './review.js';
 import type {
   BuildSentryRegistration,
@@ -73,6 +77,7 @@ export interface RegistrarPayload extends BasePayload {
   pqVotingCommitment: Uint8Array;
   collateralRollover?: { outputIndex: number; keyCommitment: Uint8Array };
   ownerKeyVersion: number;
+  ownerLeafVersion: number;
   pqOwnerOpening: Uint8Array;
   pqOwnerCommitment: Uint8Array;
   pqOwnerDerivationNonce: Uint8Array;
@@ -85,9 +90,11 @@ export interface RevokePayload extends BasePayload {
 }
 export interface OperatorPayload extends BasePayload {
   kind: 'registerOperator' | 'rotateOperator';
+  ownerAuthority: number;
   proTxHash: string;
   candidate: SentryPQRecord;
   ownerKeyVersion: number;
+  ownerLeafVersion: number;
   pqOwnerOpening: Uint8Array;
   pqOwnerCommitment: Uint8Array;
   pqOwnerDerivationNonce: Uint8Array;
@@ -97,6 +104,7 @@ export type ManagementPayload =
   | RegistrarPayload
   | RevokePayload
   | OperatorPayload;
+export const P2MR_OWNER_AUTHORITY = 1;
 export const MANAGEMENT_TX_VERSION = {
   register: 80,
   updateRegistrar: 82,
@@ -112,14 +120,18 @@ export function managementPayloadBytes(
   const version = integerBytes(p.version, 2);
   if (p.kind === 'registerOperator' || p.kind === 'rotateOperator')
     return concat(
-      version,
-      Uint8Array.of(p.kind === 'registerOperator' ? 1 : 2),
+      Uint8Array.of(
+        p.version,
+        p.ownerAuthority,
+        p.kind === 'registerOperator' ? 1 : 2
+      ),
       hashBytes(p.proTxHash),
       serializePQRecord(p.candidate, true),
       p.inputsHash,
-      ...(p.version === 2
+      ...(p.ownerAuthority === P2MR_OWNER_AUTHORITY
         ? [
             integerBytes(p.ownerKeyVersion, 4),
+            Uint8Array.of(checkSentryP2MRLeafVersion(p.ownerLeafVersion)),
             p.pqOwnerOpening,
             p.pqOwnerCommitment,
             p.pqOwnerDerivationNonce,
@@ -167,9 +179,14 @@ export function managementPayloadBytes(
       ...(p.version === 3
         ? [
             p.pqVotingCommitment,
-            p.pqOwnerOpening,
-            p.pqOwnerCommitment,
             integerBytes(p.ownerKeyVersion, 4),
+            ...(p.ownerKeyVersion
+              ? [
+                  Uint8Array.of(checkSentryP2MRLeafVersion(p.ownerLeafVersion)),
+                  p.pqOwnerOpening,
+                ]
+              : []),
+            p.pqOwnerCommitment,
             ...(p.ownerKeyVersion ? [p.pqOwnerDerivationNonce] : []),
           ]
         : []),
@@ -211,7 +228,8 @@ export function managementPayload(
   const outputIndex = positions[0];
   const bytes = extractOpReturn(fromHex(tx.outputs[outputIndex].scriptHex));
   const r = new Reader(bytes),
-    version = r.number(2);
+    version = r.number(tx.version === 86 ? 1 : 2);
+  const ownerAuthority = tx.version === 86 ? r.number(1) : 0;
   if (tx.version === 86) {
     const operation = r.number(1);
     kind =
@@ -220,7 +238,7 @@ export function managementPayload(
         : operation === 2
         ? 'rotateOperator'
         : undefined;
-    if (!kind || (version !== 1 && version !== 2))
+    if (!kind || version !== 1 || ownerAuthority > P2MR_OWNER_AUTHORITY)
       fail('UNSUPPORTED_ERA', 'Unknown global-operator payload');
   } else if (version !== 2 && version !== 3)
     fail(
@@ -252,15 +270,27 @@ export function managementPayload(
       );
     serializePQRecord(candidate, true);
     const inputsHash = r.read(32),
-      ownerKeyVersion = version === 2 ? r.number(4) : 0;
-    const pqOwnerOpening = version === 2 ? r.read(32) : empty;
-    const pqOwnerCommitment = version === 2 ? r.read(32) : empty;
-    const pqOwnerDerivationNonce = version === 2 ? r.read(32) : empty;
-    const ownerProof = r.read(version === 2 ? PQ_SIGNATURE_SIZE : 65),
+      ownerKeyVersion =
+        ownerAuthority === P2MR_OWNER_AUTHORITY ? r.number(4) : 0;
+    const ownerLeafVersion =
+      ownerAuthority === P2MR_OWNER_AUTHORITY
+        ? checkSentryP2MRLeafVersion(r.number(1))
+        : 0;
+    const pqOwnerOpening =
+      ownerAuthority === P2MR_OWNER_AUTHORITY ? r.read(32) : empty;
+    const pqOwnerCommitment =
+      ownerAuthority === P2MR_OWNER_AUTHORITY ? r.read(32) : empty;
+    const pqOwnerDerivationNonce =
+      ownerAuthority === P2MR_OWNER_AUTHORITY ? r.read(32) : empty;
+    const ownerProof = r.read(
+        ownerAuthority === P2MR_OWNER_AUTHORITY ? PQ_SIGNATURE_SIZE : 65
+      ),
       primarySignature = r.read(PQ_SIGNATURE_SIZE);
     if (
-      (kind === 'rotateOperator' && version === 1 && nonzero(ownerProof)) ||
-      (version === 2 &&
+      (kind === 'rotateOperator' &&
+        ownerAuthority === 0 &&
+        nonzero(ownerProof)) ||
+      (ownerAuthority === P2MR_OWNER_AUTHORITY &&
         (ownerKeyVersion === 0 ||
           (!ownerDraft &&
             (!nonzero(pqOwnerOpening) || !nonzero(pqOwnerCommitment)))))
@@ -268,11 +298,13 @@ export function managementPayload(
       fail('INVALID_CANDIDATE', 'Invalid global-operator owner authorization');
     payload = {
       kind,
-      version,
+      version: 1,
+      ownerAuthority,
       proTxHash,
       candidate,
       inputsHash,
       ownerKeyVersion,
+      ownerLeafVersion,
       pqOwnerOpening,
       pqOwnerCommitment,
       pqOwnerDerivationNonce,
@@ -342,10 +374,13 @@ export function managementPayload(
       votingKeyId = r.read(20),
       payoutScript = r.vector(10000),
       inputsHash = r.read(32);
-    const pqVotingCommitment = version === 3 ? r.read(32) : empty,
-      pqOwnerOpening = version === 3 ? r.read(32) : empty,
-      pqOwnerCommitment = version === 3 ? r.read(32) : empty;
+    const pqVotingCommitment = version === 3 ? r.read(32) : empty;
     const ownerKeyVersion = version === 3 ? r.number(4) : 0;
+    const ownerLeafVersion = ownerKeyVersion
+      ? checkSentryP2MRLeafVersion(r.number(1))
+      : 0;
+    const pqOwnerOpening = ownerKeyVersion ? r.read(32) : empty;
+    const pqOwnerCommitment = version === 3 ? r.read(32) : empty;
     const pqOwnerDerivationNonce = ownerKeyVersion ? r.read(32) : empty;
     const primarySignature = r.vector(PQ_SIGNATURE_SIZE);
     const ownerProof = empty;
@@ -369,6 +404,7 @@ export function managementPayload(
       pqOwnerDerivationNonce,
       collateralRollover,
       ownerKeyVersion,
+      ownerLeafVersion,
       primarySignature,
       ownerProof,
     };
@@ -602,6 +638,11 @@ export function buildSentryRegistrarUpdate(
   o: BuildSentryRegistrarUpdate
 ): SentryManagementRequest {
   const pq = o.chain.era === 'pq-v4' || o.ownerPreparation === true;
+  if ((!pq || !o.node.pqOwnerRecord) && o.pqOwnerOpening !== undefined)
+    fail(
+      'INVALID_OWNER',
+      'A registrar without an enrolled PQ owner does not open a key'
+    );
   if (!pq && o.collateralRollover)
     fail(
       'UNSUPPORTED_OPERATION',
@@ -643,9 +684,12 @@ export function buildSentryRegistrarUpdate(
       pqOwnerCommitment: pq
         ? fromHex(o.pqOwnerCommitment ?? '00'.repeat(32), 'PQ owner key', 32)
         : new Uint8Array(),
-      pqOwnerOpening: pq
-        ? fromHex(o.pqOwnerOpening ?? '00'.repeat(32), 'owner opening', 32)
-        : new Uint8Array(),
+      ownerLeafVersion:
+        pq && o.node.pqOwnerRecord ? SENTRY_SLH_P2MR_LEAF_VERSION : 0,
+      pqOwnerOpening:
+        pq && o.node.pqOwnerRecord
+          ? fromHex(o.pqOwnerOpening ?? '00'.repeat(32), 'owner opening', 32)
+          : new Uint8Array(),
       pqOwnerDerivationNonce:
         pq && o.node.pqOwnerRecord
           ? fromHex(
@@ -690,11 +734,13 @@ export function buildSentryOperatorUpdate(
   return fund(
     {
       kind: o.mode === 'initial' ? 'registerOperator' : 'rotateOperator',
-      version: pqOwner ? 2 : 1,
+      version: 1,
+      ownerAuthority: pqOwner ? P2MR_OWNER_AUTHORITY : 0,
       proTxHash: o.node.proTxHash,
       candidate: { ...o.candidate },
       inputsHash: new Uint8Array(32),
       ownerKeyVersion: pqOwner ? o.node.pqOwnerRecord!.keyVersion : 0,
+      ownerLeafVersion: pqOwner ? SENTRY_SLH_P2MR_LEAF_VERSION : 0,
       pqOwnerOpening: pqOwner
         ? fromHex(o.pqOwnerOpening ?? '00'.repeat(32), 'owner opening', 32)
         : new Uint8Array(),

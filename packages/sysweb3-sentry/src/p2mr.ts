@@ -16,6 +16,31 @@ import {
 import type { SentryAuthorityKey } from './management-types.js';
 
 export type SentryP2MRRole = 'collateral' | 'owner' | 'voting';
+export const SENTRY_SLH_P2MR_LEAF_VERSION = 0xc2;
+export const PQ_FUNDING_LEAF_OFFSET = 2 + 4 + 32 + 32 + 4;
+export const PQ_FUNDING_VOTE_BYTES = PQ_FUNDING_LEAF_OFFSET + 1 + 32 + 7856;
+
+export function checkSentryP2MRLeafVersion(version: number): number {
+  if (version !== SENTRY_SLH_P2MR_LEAF_VERSION)
+    fail(
+      'UNSUPPORTED_LEAF_VERSION',
+      'Unknown sentry P2MR authorization leaf version'
+    );
+  return version;
+}
+
+export async function verifyP2MRLeafSignature(
+  leafVersion: number,
+  publicKey: Uint8Array,
+  digest: Uint8Array,
+  signature: Uint8Array,
+  context: Uint8Array
+): Promise<boolean> {
+  if (leafVersion !== SENTRY_SLH_P2MR_LEAF_VERSION) return false;
+  const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
+  return slh_dsa_shake_128s.verify(signature, digest, publicKey, { context });
+}
+
 const rolePolicy = {
   collateral: { tag: 'CollateralKey', prefix: [] },
   owner: { tag: 'OwnerKey', prefix: [0x51] },
@@ -33,7 +58,8 @@ const sibling = taggedHash('TapLeaf', Uint8Array.of(0xc0, 1, 0x6a));
 export function sentryP2MRRoot(
   genesisHash: string,
   role: SentryP2MRRole,
-  publicKey: string
+  publicKey: string,
+  leafVersion: number = SENTRY_SLH_P2MR_LEAF_VERSION
 ): string {
   if (!Object.prototype.hasOwnProperty.call(rolePolicy, role))
     fail('INVALID_ROLE', 'Unknown P2MR authority role');
@@ -46,13 +72,14 @@ export function sentryP2MRRoot(
     genesis,
     key
   );
-  return authorityRoot(genesis, role, commitment);
+  return authorityRoot(genesis, role, commitment, leafVersion);
 }
 
 function authorityRoot(
   genesis: Uint8Array,
   role: SentryP2MRRole,
-  commitment: Uint8Array
+  commitment: Uint8Array,
+  leafVersion: number
 ): string {
   const script = concat(
     Uint8Array.from(rolePolicy[role].prefix),
@@ -60,7 +87,11 @@ function authorityRoot(
     vector(commitment),
     Uint8Array.of(0xac)
   );
-  const leaf = taggedHash('TapLeaf', Uint8Array.of(0xc2), vector(script));
+  const leaf = taggedHash(
+    'TapLeaf',
+    Uint8Array.of(checkSentryP2MRLeafVersion(leafVersion)),
+    vector(script)
+  );
   const ordered = hex(leaf) < hex(sibling) ? [leaf, sibling] : [sibling, leaf];
   return hex(taggedHash('TapBranch', ...ordered));
 }
@@ -75,7 +106,8 @@ export function sentryCollateralRootFromCommitment(
   return authorityRoot(
     hashBytes(genesisHash, 'genesis hash'),
     'collateral',
-    commitment
+    commitment,
+    SENTRY_SLH_P2MR_LEAF_VERSION
   );
 }
 

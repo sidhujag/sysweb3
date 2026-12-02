@@ -13,17 +13,25 @@ import {
   object,
   uint,
 } from './bytes.js';
-import { sentryP2MRRoot } from './p2mr.js';
+export { PQ_FUNDING_VOTE_BYTES } from './p2mr.js';
+import {
+  PQ_FUNDING_VOTE_BYTES,
+  PQ_FUNDING_LEAF_OFFSET,
+  verifyP2MRLeafSignature,
+  checkSentryP2MRLeafVersion,
+  SENTRY_SLH_P2MR_LEAF_VERSION,
+  sentryP2MRRoot,
+} from './p2mr.js';
 import { sentryKeyId } from './management.js';
 
 import type { SentryAuthorityKey } from './management-types.js';
 
 export const MAX_GOVERNANCE_VOTE_NODES = 20;
-export const PQ_FUNDING_VOTE_BYTES = 7962;
 const FUNDING_DOMAIN = new TextEncoder().encode(
   'SYS_PQ_GOV_PROPOSAL_FUNDING_VOTE_V1'
 );
-const FUNDING_VERSION = 2;
+const GOVERNANCE_FORMAT = 1;
+const FUNDING_VOTER_AUTHORITY = 1;
 
 interface SigningBlock {
   hash: string;
@@ -298,20 +306,30 @@ function readSigningBlock(value: unknown): SigningBlock {
 
 function fundingHeader(
   block: SigningBlock,
-  node: SentryGovernanceVotingNode
+  node: SentryGovernanceVotingNode,
+  leafVersion: number
 ): Uint8Array {
   return concat(
-    integerBytes(FUNDING_VERSION, 2),
+    Uint8Array.of(GOVERNANCE_FORMAT, FUNDING_VOTER_AUTHORITY),
     integerBytes(block.height, 4),
     hashBytes(block.hash),
     hashBytes(node.proTxHash),
-    integerBytes(node.votingKeyVersion!, 4)
+    integerBytes(node.votingKeyVersion!, 4),
+    Uint8Array.of(checkSentryP2MRLeafVersion(leafVersion))
   );
 }
 
 export function reviewSentryGovernanceVote(
   value: unknown,
   context: SentryGovernanceVoteContext
+): SentryGovernanceVoteReview {
+  return reviewGovernanceVote(value, context, SENTRY_SLH_P2MR_LEAF_VERSION);
+}
+
+function reviewGovernanceVote(
+  value: unknown,
+  context: SentryGovernanceVoteContext,
+  leafVersion: number
 ): SentryGovernanceVoteReview {
   const request = validateSentryGovernanceVoteRequest(value);
   const c = chain(context.chain);
@@ -399,7 +417,7 @@ export function reviewSentryGovernanceVote(
             concat(
               FUNDING_DOMAIN,
               hashBytes(c.genesisHash),
-              fundingHeader(block, v),
+              fundingHeader(block, v, leafVersion),
               fromHex(v.votingKeyId),
               integerBytes(v.votingKeyActivatedHeight!, 4),
               fromHex(voteDigest)
@@ -441,7 +459,8 @@ export async function signSentryGovernanceVote(
       sentryP2MRRoot(
         review.request.chain.genesisHash,
         'voting',
-        key.publicKey
+        key.publicKey,
+        SENTRY_SLH_P2MR_LEAF_VERSION
       ) !== n.votingKeyId
     )
       fail('WRONG_KEY', 'Key does not match the registered voting root');
@@ -456,9 +475,13 @@ export async function signSentryGovernanceVote(
         extraEntropy: false,
       });
       if (
-        !slh_dsa_shake_128s.verify(signature, digest, publicKey, {
-          context: FUNDING_DOMAIN,
-        })
+        !(await verifyP2MRLeafSignature(
+          SENTRY_SLH_P2MR_LEAF_VERSION,
+          publicKey,
+          digest,
+          signature,
+          FUNDING_DOMAIN
+        ))
       )
         fail(
           'SIGNATURE_FAILED',
@@ -468,7 +491,11 @@ export async function signSentryGovernanceVote(
         proTxHash: n.proTxHash,
         collateralOutpoint: n.collateralOutpoint,
         voteSig: base64.encode(
-          concat(fundingHeader(block, n), publicKey, signature)
+          concat(
+            fundingHeader(block, n, SENTRY_SLH_P2MR_LEAF_VERSION),
+            publicKey,
+            signature
+          )
         ),
         signatureHash: displayHash(digest),
         voteHash: n.voteHash,
@@ -515,7 +542,6 @@ export async function verifySentryGovernanceVote(
   response: SentryGovernanceVoteResponse
 ): Promise<boolean> {
   try {
-    const review = reviewSentryGovernanceVote(value, context);
     const r = object(
       response,
       [
@@ -527,6 +553,22 @@ export async function verifySentryGovernanceVote(
       ],
       'vote signature'
     );
+    const pq = context.chain.era === 'pq-v4';
+    if (
+      typeof r.voteSig !== 'string' ||
+      r.voteSig.length !== (pq ? 4 * Math.ceil(PQ_FUNDING_VOTE_BYTES / 3) : 88)
+    )
+      return false;
+    const signature = base64.decode(r.voteSig);
+    if (
+      base64.encode(signature) !== r.voteSig ||
+      signature.length !== (pq ? PQ_FUNDING_VOTE_BYTES : 65)
+    )
+      return false;
+    const leafVersion = pq
+      ? checkSentryP2MRLeafVersion(signature[PQ_FUNDING_LEAF_OFFSET])
+      : 0;
+    const review = reviewGovernanceVote(value, context, leafVersion);
     const n = review.nodes.find((n) => n.proTxHash === r.proTxHash);
     const p = outpoint(r.collateralOutpoint);
     if (
@@ -534,41 +576,31 @@ export async function verifySentryGovernanceVote(
       p.txid !== n.collateralOutpoint.txid ||
       p.vout !== n.collateralOutpoint.vout ||
       r.signatureHash !== displayHash(fromHex(n.digest)) ||
-      r.voteHash !== n.voteHash ||
-      typeof r.voteSig !== 'string' ||
-      r.voteSig.length !==
-        (review.request.chain.era === 'pq-v4'
-          ? 4 * Math.ceil(PQ_FUNDING_VOTE_BYTES / 3)
-          : 88)
+      r.voteHash !== n.voteHash
     )
       return false;
-    const signature = base64.decode(r.voteSig);
-    if (base64.encode(signature) !== r.voteSig) return false;
-    if (review.request.chain.era === 'pq-v4') {
-      const header = fundingHeader(review.signingBlock!, n);
+    if (pq) {
+      const header = fundingHeader(review.signingBlock!, n, leafVersion);
       const publicKey = signature.subarray(header.length, header.length + 32);
       if (
-        signature.length !== PQ_FUNDING_VOTE_BYTES ||
         !equal(signature.subarray(0, header.length), header) ||
         sentryP2MRRoot(
           review.request.chain.genesisHash,
           'voting',
-          hex(publicKey)
+          hex(publicKey),
+          leafVersion
         ) !== n.votingKeyId
       )
         return false;
-      const { slh_dsa_shake_128s } = await import(
-        '@noble/post-quantum/slh-dsa.js'
-      );
-      return slh_dsa_shake_128s.verify(
-        signature.subarray(header.length + 32),
-        fromHex(n.digest),
+      return await verifyP2MRLeafSignature(
+        leafVersion,
         publicKey,
-        { context: FUNDING_DOMAIN }
+        fromHex(n.digest),
+        signature.subarray(header.length + 32),
+        FUNDING_DOMAIN
       );
     }
-    if (signature.length !== 65 || signature[0] < 27 || signature[0] > 34)
-      return false;
+    if (signature[0] < 27 || signature[0] > 34) return false;
     const { secp256k1 } = await import('@noble/curves/secp256k1.js');
     if (secp256k1.Signature.fromBytes(signature.slice(1), 'compact').hasHighS())
       return false;

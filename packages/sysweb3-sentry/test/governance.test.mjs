@@ -368,7 +368,7 @@ test('PQ funding binds the registered voting leaf, anchor, key generation and pr
   // Syscoin Core native output from generate-pq-funding-vector.cpp.
   assert.equal(
     result.signatureHash,
-    'aaea8b96750358203d1548985392f504a4d8118fa7c0de1fcb62546e71cd1634'
+    '59614e2c043885d0a32fbe9ea4bb8c620ac4c04f9af3df9889efc43c72ee62f9'
   );
   assert.equal(
     result.voteHash,
@@ -376,15 +376,17 @@ test('PQ funding binds the registered voting leaf, anchor, key generation and pr
   );
   assert.equal(
     createHash('sha256').update(envelope).digest('hex'),
-    '91f828becfd5a5f3f2102300904a22f259f044601bab1496420bc704d6d0c28a'
+    '7d589e9cd897193054d2bf199ef3f067dd5dda7528e7bd2541142bd4e274ac10'
   );
-  assert.equal(envelope.length, 7962);
-  assert.equal(envelope.readUInt16LE(), 2);
+  assert.equal(envelope.length, 7963);
+  assert.equal(envelope[0], 1);
+  assert.equal(envelope[1], 1);
   assert.equal(envelope.readInt32LE(2), 1805);
   assert.equal(envelope.readUInt32LE(70), 4);
-  assert.equal(envelope.subarray(74, 106).toString('hex'), signer.publicKey);
+  assert.equal(envelope[74], 0xc2);
+  assert.equal(envelope.subarray(75, 107).toString('hex'), signer.publicKey);
   assert.equal(await verifySentryGovernanceVote(r, c, result), true);
-  for (const offset of [0, 2, 6, 38, 70, 74, 106]) {
+  for (const offset of [0, 1, 2, 6, 38, 70, 74, 75, 107]) {
     const changed = Buffer.from(envelope);
     changed[offset] ^= 1;
     assert.equal(
@@ -395,6 +397,27 @@ test('PQ funding binds the registered voting leaf, anchor, key generation and pr
       false
     );
   }
+  const retiredFormat = Buffer.from(envelope);
+  retiredFormat[0] = 2;
+  retiredFormat[1] = 0;
+  assert.equal(
+    await verifySentryGovernanceVote(r, c, {
+      ...result,
+      voteSig: retiredFormat.toString('base64'),
+    }),
+    false
+  );
+  const withoutLeaf = Buffer.concat([
+    envelope.subarray(0, 74),
+    envelope.subarray(75),
+  ]);
+  assert.equal(
+    await verifySentryGovernanceVote(r, c, {
+      ...result,
+      voteSig: withoutLeaf.toString('base64'),
+    }),
+    false
+  );
   const moved = copy(c);
   moved.nodes[0].votingKeyVersion++;
   assert.equal(await verifySentryGovernanceVote(r, moved, result), false);

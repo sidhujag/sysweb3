@@ -21,6 +21,7 @@ import {
 } from './codec.js';
 import {
   MANAGEMENT_TX_VERSION,
+  P2MR_OWNER_AUTHORITY,
   managementPayload,
   managementPayloadBytes,
   isEnrolledOwnerPayload,
@@ -33,6 +34,7 @@ import {
   type ManagementPayload,
 } from './management-codec.js';
 import {
+  verifyP2MRLeafSignature,
   sentryCollateralRootFromCommitment,
   sentryP2MRAddress,
   sentryP2MRRoot,
@@ -89,7 +91,7 @@ export function ownerDigest(
 ): Uint8Array {
   if (p.kind !== 'updateRegistrar')
     fail('UNSUPPORTED_OPERATION', 'Expected an owner registrar update');
-  const domain = 'SYS_PQ_OWNER_REGISTRAR_V2';
+  const domain = 'SYS_PQ_OWNER_REGISTRAR_V1';
   return hash256(
     concat(
       vector(new TextEncoder().encode(domain)),
@@ -110,8 +112,12 @@ function checkOwnerOpening(
   genesisHash: string
 ): void {
   if (
-    sentryP2MRRoot(genesisHash, 'owner', hex(payload.pqOwnerOpening)) !==
-    currentRoot.toLowerCase()
+    sentryP2MRRoot(
+      genesisHash,
+      'owner',
+      hex(payload.pqOwnerOpening),
+      payload.ownerLeafVersion
+    ) !== currentRoot.toLowerCase()
   ) {
     fail('WRONG_KEY', 'Owner opening does not match the registered P2MR root');
   }
@@ -288,7 +294,7 @@ function reviewManagement(
         : prior
         ? 'Recover revoked operator'
         : 'Enroll initial PQ operator';
-    if ((p.version === 2) !== !!node.pqOwnerRecord)
+    if ((p.ownerAuthority === P2MR_OWNER_AUTHORITY) !== !!node.pqOwnerRecord)
       fail(
         'OWNER_DOWNGRADE',
         'Operator change must use the enrolled owner policy'
@@ -296,7 +302,7 @@ function reviewManagement(
     if (p.kind === 'registerOperator' || node.pqOwnerRecord) {
       const owner = node.pqOwnerRecord;
       if (
-        (p.version === 2) !== !!owner ||
+        (p.ownerAuthority === P2MR_OWNER_AUTHORITY) !== !!owner ||
         p.ownerKeyVersion !== (owner?.keyVersion ?? 0)
       )
         fail(
@@ -304,7 +310,7 @@ function reviewManagement(
           'Operator enrollment must use the current owner authority'
         );
       const domain = owner
-        ? 'SYS_PQ_GLOBAL_OWNER_REGISTER_V2'
+        ? 'SYS_PQ_GLOBAL_P2MR_OWNER_REGISTER_V1'
         : 'SYS_PQ_GLOBAL_OWNER_REGISTER_V1';
       if (owner) {
         if (!ownerDraft)
@@ -346,14 +352,18 @@ function reviewManagement(
           new TextEncoder().encode(domain),
           hashBytes(context.chain.genesisHash),
           integerBytes(86, 4),
-          integerBytes(p.version, 2),
-          Uint8Array.of(p.kind === 'registerOperator' ? 1 : 2),
+          Uint8Array.of(
+            p.version,
+            p.ownerAuthority,
+            p.kind === 'registerOperator' ? 1 : 2
+          ),
           hashBytes(p.proTxHash),
           recordBytes,
           p.inputsHash,
           ...(owner
             ? [
                 integerBytes(p.ownerKeyVersion, 4),
+                Uint8Array.of(p.ownerLeafVersion),
                 fromHex(owner.commitment),
                 p.pqOwnerCommitment,
                 p.pqOwnerDerivationNonce,
@@ -706,7 +716,8 @@ function reviewManagement(
             sentryP2MRRoot(
               context.chain.genesisHash,
               'voting',
-              hex(p.pqOwnerOpening)
+              hex(p.pqOwnerOpening),
+              p.ownerLeafVersion
             ) === hex(p.pqVotingCommitment)
           )
             fail(
@@ -820,7 +831,8 @@ function signatureFor(
 
 async function verifyAuthority(
   signature: Uint8Array,
-  auth: SentryRequiredAuthorization
+  auth: SentryRequiredAuthorization,
+  payload: ManagementPayload
 ): Promise<boolean> {
   if (!nonzero(signature)) return false;
   const digest = fromHex(auth.digest);
@@ -852,6 +864,16 @@ async function verifyAuthority(
         fromHex(auth.keyIdentity)
       );
     }
+    if (auth.role === 'owner') {
+      if (!isEnrolledOwnerPayload(payload)) return false;
+      return verifyP2MRLeafSignature(
+        payload.ownerLeafVersion,
+        payload.pqOwnerOpening,
+        digest,
+        signature,
+        new TextEncoder().encode(auth.context!)
+      );
+    }
     const { slh_dsa_shake_128s } = await import(
       '@noble/post-quantum/slh-dsa.js'
     );
@@ -875,7 +897,7 @@ export async function verifySentryManagementOperation(
       review = reviewSentryManagementOperation(request, context);
     const { payload } = managementPayload(request.transactionHex);
     for (const auth of review.authorizations)
-      if (!(await verifyAuthority(signatureFor(payload, auth), auth)))
+      if (!(await verifyAuthority(signatureFor(payload, auth), auth, payload)))
         return false;
     return true;
   } catch {
@@ -949,7 +971,11 @@ export async function signSentryManagementOperation(
   for (const existing of review.authorizations)
     if (
       existing.signed &&
-      !(await verifyAuthority(signatureFor(payload, existing), existing))
+      !(await verifyAuthority(
+        signatureFor(payload, existing),
+        existing,
+        payload
+      ))
     )
       fail('INVALID_SIGNATURE', 'Another authority signature is invalid');
   const secret = fromHex(key.secretKey),
@@ -988,7 +1014,7 @@ export async function signSentryManagementOperation(
     secret.fill(0);
     digest.fill(0);
   }
-  if (!(await verifyAuthority(signature!, auth)))
+  if (!(await verifyAuthority(signature!, auth, payload)))
     fail('SIGNATURE_FAILED', 'Authority signature did not verify');
   if (
     (payload.kind === 'registerOperator' ||

@@ -115,7 +115,7 @@ Governance helpers support batches of up to 20 proposal-funding votes. Wallets
 review the proposal, registered delegate and collateral independently. Legacy
 voting supports compressed and uncompressed secp256k1 identities. PQ voting
 checks the delegated P2MR root, active key generation and signing block. It
-returns the Core version-2 envelope containing the opening and SLH signature.
+returns the Core funding-voter envelope containing the opening and SLH signature.
 
 See `INTERFACE.md` for exact request/response contracts and the distinction
 between Core's signed fields and the wallet-enforced network/node envelope.

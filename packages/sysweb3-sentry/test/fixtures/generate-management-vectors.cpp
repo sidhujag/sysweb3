@@ -96,6 +96,7 @@ int main() {
     update.scriptPayout = CScript{payout.begin(), payout.end()};
     update.inputsHash = inputhash;
     update.pqVotingCommitment = voting_root;
+    update.pqOwnerLeafVersion = p2mr::SLH_LEAF_VERSION;
     update.pqOwnerOpening = opening;
     update.pqOwnerCommitment = next_root;
     update.ownerKeyVersion = 1;
@@ -103,7 +104,7 @@ int main() {
     CDataStream update_bytes(SER_GETHASH, 0);
     update_bytes << update;
     const auto update_hash = GetProUpRegOwnerAuthorizationHash(genesis, update);
-    op.version = 2; op.owner_key_version = 1; op.owner_opening = opening;
+    op.owner_type = llmq::pq::GlobalKeyOwner::P2MR; op.owner_key_version = 1; op.owner_leaf_version = p2mr::SLH_LEAF_VERSION; op.owner_opening = opening;
     op.next_owner_commitment = next_root; op.next_owner_nonce = nonce;
     const auto initial_hash = llmq::pq::GetGlobalOwnerRegistrationAuthorizationHash(genesis, op);
     auto next = record;
