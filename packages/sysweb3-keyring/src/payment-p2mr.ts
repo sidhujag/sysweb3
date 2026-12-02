@@ -10,7 +10,7 @@ import {
 } from '@sidhujag/sysweb3-sentry/p2mr';
 import { Psbt, Transaction } from 'bitcoinjs-lib';
 import { Buffer } from 'buffer';
-import { serializeWitness } from './trezor/witness';
+import { serializeWitness } from './utils/witness';
 
 import type { INetwork } from '@sidhujag/sysweb3-network';
 
