@@ -13,6 +13,16 @@ jobs:
       - name: Install pinned Yarn
         run: npm install --global yarn@1.22.22 --ignore-scripts
       - run: yarn install --frozen-lockfile
+      - name: Pack the checkout's Sentry SDK for keyring tests
+        working-directory: packages/sysweb3-sentry
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          mirror="$RUNNER_TEMP/sysweb3-review-packages"
+          mkdir -p "$mirror"
+          filename=$(npm pack --silent --pack-destination "$mirror")
+          mv "$mirror/$filename" "$mirror/@$filename"
+          printf 'yarn-offline-mirror "%s"\n' "$mirror" >> ../sysweb3-keyring/.yarnrc
       - name: Install keyring source-test dependencies
         run: |
           for package in sysweb3-core sysweb3-network sysweb3-utils sysweb3-keyring; do
@@ -73,6 +83,7 @@ jobs:
           # The initialization fixtures retain their existing hardware timers.
           # forceExit preserves the test result; it does not skip assertions.
           NODE_ENV=test node ../../node_modules/jest/bin/jest.js --config jest.config.js --runInBand --silent --forceExit \
+            test/payment-p2mr.spec.ts \
             test/unit/storage-core.spec.ts \
             test/unit/keyring-manager/device-unlock.spec.ts \
             test/unit/keyring-manager/software-entry.spec.ts \
