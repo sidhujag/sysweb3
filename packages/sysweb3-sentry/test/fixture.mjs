@@ -18,7 +18,7 @@ export const PAYOUT = '0014' + '34'.repeat(20);
 export const OLD_NEVM = '0x' + '45'.repeat(20);
 export const NEW_NEVM = '0x' + '56'.repeat(20);
 
-export function previousTransaction() {
+export function previousTransaction(scriptHex = PAYOUT) {
   // Synthetic coinbase funding fixture. Its hash is computed from the bytes,
   // not supplied as an unauthenticated amount alongside the service request.
   return hex(
@@ -34,7 +34,7 @@ export function previousTransaction() {
           witness: [],
         },
       ],
-      outputs: [{ valueSatoshis: '1000000', scriptHex: PAYOUT }],
+      outputs: [{ valueSatoshis: '1000000', scriptHex }],
     })
   );
 }

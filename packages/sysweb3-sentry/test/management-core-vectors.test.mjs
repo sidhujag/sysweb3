@@ -10,10 +10,14 @@ import {
   decodeSentryTransaction,
   importSentryAuthorityKey,
   sentryKeyId,
+  sentryCollateralRootFromCommitment,
   sentryP2MRRoot,
   sentryP2MRAddress,
   sentryP2MRRootFromAddress,
   deriveSentryOwnerKey,
+  bindSentryOwnerDraft,
+  inspectSentryManagementOperation,
+  inspectSentryOwnerDraft,
   reviewSentryManagementOperation,
   signSentryManagementOperation,
   verifySentryManagementOperation,
@@ -25,7 +29,7 @@ import {
   registrationMessage,
   registrationMessageDigest,
 } from '../dist/management-codec.js';
-import { PQ_OWNER } from './fixture.mjs';
+import { PQ_OWNER, previousTransaction } from './fixture.mjs';
 import { ownerDigest } from '../dist/management.js';
 import { fromHex, hash256, hex } from '../dist/bytes.js';
 
@@ -45,6 +49,13 @@ const funding = [
 ];
 const payout = '0014' + '88'.repeat(20);
 const outputs = [{ valueSatoshis: '998000', scriptHex: payout }];
+const collateral = previousTransaction(
+  '5220' + sentryP2MRRoot(chain.genesisHash, 'collateral', 'db'.repeat(32))
+);
+const collateralOutpoint = {
+  txid: decodeSentryTransaction(collateral).txid,
+  vout: 0,
+};
 
 test('Core registration preimage, Bech32 signing message and libsecp compact signature match', async () => {
   const operator = await importSentryAuthorityKey(
@@ -179,6 +190,7 @@ test(
       globalKeyVersion: 1,
       pqRecord: record,
       pqOwnerRecord: PQ_OWNER,
+      collateralOutpoint,
       ownerKeyId: sentryKeyId(owner.publicKey),
       votingKeyId: '77'.repeat(20),
       service: '127.0.0.1:18367',
@@ -190,6 +202,7 @@ test(
       chain: activeChain,
       network,
       node,
+      registeredCollateralTransactionHex: collateral,
       previousTransactions: [vectors.fundingTransaction],
       maxFeeSatoshis: '10000',
     };
@@ -345,6 +358,7 @@ test(
       globalKeyVersion: 1,
       pqRecord: record,
       ownerKeyId: '66'.repeat(20),
+      collateralOutpoint,
       votingKeyId: '77'.repeat(20),
       service: '127.0.0.1:18367',
       operatorPayoutScript: payout,
@@ -362,6 +376,7 @@ test(
       chain: activeChain,
       network,
       node,
+      registeredCollateralTransactionHex: collateral,
       previousTransactions: [vectors.fundingTransaction],
       maxFeeSatoshis: '10000',
     };
@@ -502,7 +517,6 @@ test('blinded TX82/TX86 owner drafts reveal only the authorized action and local
     isSentryOwnerDraft,
     validateSentryManagementRequest,
     reviewSentryOwnerDraft,
-    bindSentryOwnerDraft,
   } = await import('../dist/index.js');
   const registration = vectors.pqOwnerRegistration,
     registrar = vectors.pqRegistrar;
@@ -510,6 +524,7 @@ test('blinded TX82/TX86 owner drafts reveal only the authorized action and local
   const node = {
     proTxHash: '11'.repeat(32),
     operatorPublicKey: pq.publicKey,
+    collateralOutpoint,
     ownerKeyId: '66'.repeat(20),
     votingKeyId: '77'.repeat(20),
     service: '127.0.0.1:18367',
@@ -527,6 +542,7 @@ test('blinded TX82/TX86 owner drafts reveal only the authorized action and local
     chain: active,
     network,
     node,
+    registeredCollateralTransactionHex: collateral,
     previousTransactions: [vectors.fundingTransaction],
     maxFeeSatoshis: '10000',
   };
@@ -556,6 +572,10 @@ test('blinded TX82/TX86 owner drafts reveal only the authorized action and local
   ]) {
     const automatic = make({});
     assert.equal(isSentryOwnerDraft(automatic), true);
+    assert.equal(
+      inspectSentryOwnerDraft(automatic).requiresRegisteredCollateral,
+      true
+    );
     assert.equal(
       automatic.transactionHex.includes(registration.opening),
       false
@@ -600,6 +620,10 @@ test('blinded TX82/TX86 owner drafts reveal only the authorized action and local
     );
     const opened = bindSentryOwnerDraft(automatic, ctx, local);
     assert.equal(isSentryOwnerDraft(opened), false);
+    assert.equal(
+      inspectSentryManagementOperation(opened).requiresRegisteredCollateral,
+      true
+    );
     assert.deepEqual(opened, make(local));
     const openingWire = '01000000c2' + registration.opening;
     assert.ok(opened.transactionHex.includes(openingWire));
@@ -672,4 +696,175 @@ test('blinded TX82/TX86 owner drafts reveal only the authorized action and local
       true
     );
   }
+});
+
+test('owner approval checks the registered collateral and incumbent voter before returning an opening', async () => {
+  const active = { ...chain, era: 'pq-v4' };
+  const registration = vectors.pqOwnerRegistration;
+  const owner = await deriveSentryOwnerKey(registration.master);
+  const coldRoot = sentryP2MRRoot(
+    chain.genesisHash,
+    'collateral',
+    owner.publicKey
+  );
+  const coldScript = '5220' + coldRoot;
+  assert.notEqual(
+    sentryP2MRAddress(coldRoot, network.bech32Hrp),
+    sentryP2MRAddress(registration.ownerRoot, network.bech32Hrp)
+  );
+  const reusedCollateral = previousTransaction(coldScript);
+  const reusedOutpoint = {
+    txid: decodeSentryTransaction(reusedCollateral).txid,
+    vout: 0,
+  };
+  const node = {
+    proTxHash: '11'.repeat(32),
+    operatorPublicKey: pq.publicKey,
+    ownerKeyId: '66'.repeat(20),
+    votingKeyId: '77'.repeat(20),
+    service: '127.0.0.1:18367',
+    operatorPayoutScript: payout,
+    payoutScript: payout,
+    nevmAddress: '',
+    collateralOutpoint: reusedOutpoint,
+    pqVotingCommitment: registration.votingRoot,
+    pqOwnerRecord: {
+      commitment: registration.ownerRoot,
+      keyVersion: 1,
+      activatedHeight: 100,
+    },
+  };
+  const ctx = {
+    chain: active,
+    network,
+    node,
+    registeredCollateralTransactionHex: reusedCollateral,
+    previousTransactions: [vectors.fundingTransaction],
+    maxFeeSatoshis: '10000',
+  };
+  const options = { chain: active, node, inputs: funding, outputs };
+  const local = {
+    pqOwnerOpening: owner.publicKey,
+    pqOwnerCommitment: vectors.pqRegistrar.successorRoot,
+    pqOwnerDerivationNonce: vectors.pqRegistrar.nonce,
+  };
+  const candidate = {
+    version: 1,
+    profile: 1,
+    keyVersion: 1,
+    publicKey: pq.publicKey,
+    childKeyCommitmentHex: pq.childKeyCommitmentHex,
+    activatedHeight: 0,
+  };
+  for (const build of [
+    (opening) =>
+      buildSentryRegistrarUpdate({
+        ...options,
+        pqVotingCommitment: '80'.repeat(32),
+        ...opening,
+      }),
+    (opening) =>
+      buildSentryOperatorUpdate({
+        ...options,
+        mode: 'initial',
+        candidate,
+        ...opening,
+      }),
+  ]) {
+    const draft = build({});
+    const opened = build(local);
+    assert.throws(() => bindSentryOwnerDraft(draft, ctx, local), /collateral/i);
+    assert.throws(
+      () => reviewSentryManagementOperation(opened, ctx),
+      /collateral/i
+    );
+    await assert.rejects(
+      signSentryManagementOperation(opened, ctx, owner),
+      /collateral/i
+    );
+    for (const unavailable of [
+      { ...ctx, registeredCollateralTransactionHex: undefined },
+      { ...ctx, registeredCollateralTransactionHex: collateral },
+      { ...ctx, node: { ...node, collateralOutpoint: undefined } },
+      {
+        ...ctx,
+        node: { ...node, collateralOutpoint: { ...reusedOutpoint, vout: 1 } },
+      },
+    ]) {
+      assert.throws(
+        () => bindSentryOwnerDraft(draft, unavailable, local),
+        /collateral/i
+      );
+    }
+    const independent = {
+      ...ctx,
+      node: { ...node, collateralOutpoint },
+      registeredCollateralTransactionHex: collateral,
+    };
+    assert.deepEqual(bindSentryOwnerDraft(draft, independent, local), opened);
+    const reusedVoter = {
+      ...independent,
+      node: {
+        ...independent.node,
+        pqVotingCommitment: sentryP2MRRoot(
+          chain.genesisHash,
+          'voting',
+          owner.publicKey
+        ),
+      },
+    };
+    assert.throws(
+      () => bindSentryOwnerDraft(draft, reusedVoter, local),
+      /vot|delegate/i
+    );
+  }
+  const operatorCollateral = previousTransaction(
+    '5220' +
+      sentryP2MRRoot(chain.genesisHash, 'collateral', candidate.publicKey)
+  );
+  const operatorContext = {
+    ...ctx,
+    registeredCollateralTransactionHex: operatorCollateral,
+    node: {
+      ...node,
+      collateralOutpoint: {
+        txid: decodeSentryTransaction(operatorCollateral).txid,
+        vout: 0,
+      },
+    },
+  };
+  const operatorDraft = buildSentryOperatorUpdate({
+    ...options,
+    mode: 'initial',
+    candidate,
+  });
+  assert.throws(
+    () => bindSentryOwnerDraft(operatorDraft, operatorContext, local),
+    /collateral/i
+  );
+  const replacementCommitment = '75'.repeat(32);
+  const replacement =
+    '5220' +
+    sentryCollateralRootFromCommitment(
+      chain.genesisHash,
+      replacementCommitment
+    );
+  const rolloverDraft = buildSentryRegistrarUpdate({
+    ...options,
+    inputs: [...funding, reusedOutpoint],
+    outputs: [...outputs, { valueSatoshis: '1000000', scriptHex: replacement }],
+    collateralRollover: {
+      outputIndex: 1,
+      keyCommitment: replacementCommitment,
+    },
+  });
+  const rolloverContext = {
+    ...ctx,
+    approvedCollateralScript: replacement,
+    previousTransactions: [vectors.fundingTransaction, reusedCollateral],
+  };
+  assert.throws(
+    () => bindSentryOwnerDraft(rolloverDraft, rolloverContext, local),
+    /collateral/i
+  );
 });

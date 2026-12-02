@@ -155,7 +155,14 @@ successor), and `pqOwnerDerivationNonce`. An automatic successor must match
 the locally derived key for that nonce and the next owner version. Every incumbent PQ owner authorization in TX82 and TX86 carries the P2MR leaf version before the opening. The supported version is `0xc2`. Initial enrollment records a root without an opening. A zero
 nonce is an explicit transfer. The voting state stores `pqVotingCommitment`.
 Funding a new collateral output or rolling one over requires the caller's
-independent `approvedCollateralScript` in trusted wallet context.
+independent `approvedCollateralScript` in trusted wallet context. When inspection returns
+`requiresRegisteredCollateral`, resolve the node’s registered collateral outpoint
+independently and supply its raw transaction in `registeredCollateralTransactionHex`.
+The SDK can reuse the same raw transaction from the fee inputs. Review checks the
+transaction ID and output index before releasing an owner opening. During the
+preparation era, P2MR payouts, funding inputs and change require the locally
+verified `allowOwnerPreparation` flag. Core reports this next-block status in
+`protx_capabilities` as `preparationActive`.
 
 An unsigned TX82 or TX86 draft for an enrolled owner can omit its opening.
 `isSentryOwnerDraft`, `inspectSentryOwnerDraft` and `reviewSentryOwnerDraft`

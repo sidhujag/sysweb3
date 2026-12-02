@@ -26,6 +26,7 @@ import {
   NEW_NEVM,
   OLD_NEVM,
   PAYOUT,
+  previousTransaction,
   replacePayload,
 } from './fixture.mjs';
 
@@ -57,6 +58,73 @@ test('unsigned legacy service request reviews exact NEVM change, funding and pay
   assert.deepEqual(inspectSentryOperation(request).inputTxids, [
     tx.inputs[0].txid,
   ]);
+});
+
+test('service operator can start using a P2MR payout once preparation is active', async () => {
+  const { request, context, key } = await legacyFixture();
+  const tx = decodeSentryTransaction(request.transactionHex);
+  const payout = '5220' + '90'.repeat(32);
+  const next = buildSentryServiceUpdate({
+    chain: context.chain,
+    node: context.node,
+    inputs: tx.inputs,
+    outputs: [tx.outputs[0]],
+    operatorPayoutScript: payout,
+  });
+  assert.equal(
+    reviewSentryOperation(request, context).changes.operatorPayoutScript.next,
+    PAYOUT
+  );
+  assert.throws(() => reviewSentryOperation(next, context), {
+    code: 'P2MR_PAYOUT_INACTIVE',
+  });
+  await assert.rejects(
+    signSentryOperation(
+      next,
+      { ...context, allowOwnerPreparation: false },
+      key
+    ),
+    { code: 'P2MR_PAYOUT_INACTIVE' }
+  );
+  const prepared = { ...context, allowOwnerPreparation: true };
+  assert.equal(
+    reviewSentryOperation(next, prepared).changes.operatorPayoutScript.next,
+    payout
+  );
+  const signed = await signSentryOperation(next, prepared, key);
+  assert.equal(
+    await verifySentryOperation(
+      { ...next, transactionHex: signed.transactionHex },
+      prepared
+    ),
+    true
+  );
+});
+
+test('P2MR fee inputs and change require preparation even with an ordinary operator payout', async () => {
+  const { context } = await legacyFixture();
+  const p2mr = '5220' + '89'.repeat(32);
+  for (const [inputScript, changeScript] of [
+    [p2mr, PAYOUT],
+    [PAYOUT, p2mr],
+  ]) {
+    const previous = previousTransaction(inputScript);
+    const request = buildSentryServiceUpdate({
+      chain: context.chain,
+      node: context.node,
+      inputs: [{ txid: decodeSentryTransaction(previous).txid, vout: 0 }],
+      outputs: [{ valueSatoshis: '998000', scriptHex: changeScript }],
+    });
+    const local = { ...context, previousTransactions: [previous] };
+    assert.throws(() => reviewSentryOperation(request, local), {
+      code: 'P2MR_FUNDING_INACTIVE',
+    });
+    assert.equal(
+      reviewSentryOperation(request, { ...local, allowOwnerPreparation: true })
+        .feeSatoshis,
+      '2000'
+    );
+  }
 });
 
 test('BLS signs real payload, changes only signature, verifies after separate fee signing', async () => {

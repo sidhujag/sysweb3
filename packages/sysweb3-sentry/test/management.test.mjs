@@ -98,6 +98,7 @@ async function fixture() {
     network,
     node,
     previousTransactions: [funding],
+    registeredCollateralTransactionHex: collateral,
     maxFeeSatoshis: '10000',
     registration: {
       collateralTransactionHex: collateral,
@@ -207,6 +208,68 @@ test('legacy registrar owner authorizes operator/voting/payout changes; operator
     }),
     false
   );
+});
+
+test('registration and registrar payouts require an active P2MR preparation phase', async () => {
+  const f = await fixture();
+  const p2mrPayout = '5220' + '91'.repeat(32);
+  for (const [build, key] of [
+    [
+      (payoutScript) =>
+        buildSentryRegistration({
+          chain: f.chain,
+          inputs,
+          outputs,
+          collateralOutpoint: f.node.collateralOutpoint,
+          service: f.node.service,
+          ownerKeyId: f.node.ownerKeyId,
+          votingKeyId: f.node.votingKeyId,
+          operatorPublicKey: f.operatorKey.publicKey,
+          operatorRewardBasisPoints: 0,
+          payoutScript,
+        }),
+      f.collateralKey,
+    ],
+    [
+      (payoutScript) =>
+        buildSentryRegistrarUpdate({
+          chain: f.chain,
+          node: f.node,
+          inputs,
+          outputs,
+          payoutScript,
+        }),
+      f.ownerKey,
+    ],
+  ]) {
+    const request = build(p2mrPayout);
+    assert.throws(() => reviewSentryManagementOperation(request, f.context), {
+      code: 'P2MR_PAYOUT_INACTIVE',
+    });
+    await assert.rejects(
+      signSentryManagementOperation(
+        request,
+        { ...f.context, allowOwnerPreparation: false },
+        key
+      ),
+      { code: 'P2MR_PAYOUT_INACTIVE' }
+    );
+    assert.equal(
+      reviewSentryManagementOperation(build(PAYOUT), f.context).authorizations
+        .length,
+      1
+    );
+    assert.equal(
+      (
+        await signSentryManagementOperation(
+          request,
+          { ...f.context, allowOwnerPreparation: true },
+          key
+        )
+      ).complete,
+      true
+    );
+  }
 });
 
 test('legacy revocation requires operator authority and constrains revocation reason', async () => {

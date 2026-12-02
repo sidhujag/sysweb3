@@ -48,6 +48,8 @@ export interface SentryManagementContext {
   network: SentryNetworkEncoding;
   node?: SentryManagementNode;
   previousTransactions: string[];
+  /** Raw collateral transaction when it is not also a funding transaction. */
+  registeredCollateralTransactionHex?: string;
   maxFeeSatoshis: string;
   /** Independently resolved Core preparation-phase capability, never a dapp toggle. */
   allowOperatorPreparation?: boolean;

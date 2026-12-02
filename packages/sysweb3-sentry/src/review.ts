@@ -45,6 +45,23 @@ function validateChain(value: unknown): SentryChain {
   return { genesisHash, era: chain.era };
 }
 
+export function checkP2MRActivation(
+  scriptHex: string,
+  context: { chain: SentryChain; allowOwnerPreparation?: boolean },
+  use: 'payout' | 'funding'
+): void {
+  if (
+    scriptHex.length === 68 &&
+    scriptHex.startsWith('5220') &&
+    context.chain.era !== 'pq-v4' &&
+    context.allowOwnerPreparation !== true
+  )
+    fail(
+      use === 'payout' ? 'P2MR_PAYOUT_INACTIVE' : 'P2MR_FUNDING_INACTIVE',
+      `P2MR ${use} is not active at the next block height`
+    );
+}
+
 export function validateSentryOperationRequest(
   value: unknown
 ): SentryOperationRequest {
@@ -224,6 +241,8 @@ export function serviceAuthorizationDigest(
 export function reviewFunding(
   request: { transactionHex: string },
   context: {
+    chain: SentryChain;
+    allowOwnerPreparation?: boolean;
     previousTransactions: string[];
     maxFeeSatoshis: string;
     node?: { collateralOutpoint?: { txid: string; vout: number } };
@@ -265,6 +284,7 @@ export function reviewFunding(
     const prev = previous.get(input.txid);
     if (!prev || !prev.outputs[input.vout])
       fail('INVALID_FUNDING', 'Missing exact funding prevout');
+    checkP2MRActivation(prev.outputs[input.vout].scriptHex, context, 'funding');
     usedPrevious.add(input.txid);
     totalIn += amount(prev.outputs[input.vout].valueSatoshis, 'input amount');
     if (totalIn > MAX_MONEY)
@@ -272,10 +292,11 @@ export function reviewFunding(
   }
   if (usedPrevious.size !== previous.size)
     fail('INVALID_FUNDING', 'Unreferenced funding transaction');
-  const totalOut = tx.outputs.reduce(
-    (sum, output) => sum + amount(output.valueSatoshis, 'output amount'),
-    0n
-  );
+  let totalOut = 0n;
+  for (const output of tx.outputs) {
+    checkP2MRActivation(output.scriptHex, context, 'funding');
+    totalOut += amount(output.valueSatoshis, 'output amount');
+  }
   const fee = totalIn - totalOut;
   if (fee < 0n || fee > amount(context.maxFeeSatoshis, 'maximum fee'))
     fail(
@@ -305,6 +326,7 @@ export function reviewSentryOperation(
   const { payload, outputIndex } = locateServicePayload(tx);
   if (payload.proTxHash !== context.node.proTxHash.toLowerCase())
     fail('NODE_MISMATCH', 'Payload targets a different registered node');
+  checkP2MRActivation(hex(payload.payoutScript), context, 'payout');
   const fee = reviewFunding(request, context);
   const authorizationHash = hex(serviceAuthorizationDigest(payload, context));
   return {

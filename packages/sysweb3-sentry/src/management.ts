@@ -11,6 +11,7 @@ import {
   hex,
   integerBytes,
   nonzero,
+  uint,
   vector,
 } from './bytes.js';
 import {
@@ -40,7 +41,11 @@ import {
   sentryP2MRAddress,
   sentryP2MRRoot,
 } from './p2mr.js';
-import { reviewFunding, serializePQRecord } from './review.js';
+import {
+  checkP2MRActivation,
+  reviewFunding,
+  serializePQRecord,
+} from './review.js';
 import { importSentryOperatorKey } from './signing.js';
 
 import type {
@@ -103,6 +108,80 @@ export function ownerDigest(
   );
 }
 
+type CollateralProtectedPayload = Extract<
+  ManagementPayload,
+  { kind: 'updateRegistrar' } | { kind: 'registerOperator' | 'rotateOperator' }
+>;
+
+function requiresRegisteredCollateral(
+  p: ManagementPayload
+): p is CollateralProtectedPayload {
+  return (
+    p.kind === 'registerOperator' ||
+    p.kind === 'rotateOperator' ||
+    (p.kind === 'updateRegistrar' && p.version === 3)
+  );
+}
+
+function checkRegisteredCollateral(
+  context: SentryManagementContext,
+  p: CollateralProtectedPayload
+) {
+  const outpoint = context.node?.collateralOutpoint;
+  if (!outpoint)
+    fail(
+      'MISSING_COLLATERAL',
+      'The registered collateral outpoint is required'
+    );
+  const txid = outpoint.txid.toLowerCase();
+  const index = uint(outpoint.vout, 32, 'registered collateral output index');
+  const supplied = context.registeredCollateralTransactionHex;
+  const tx =
+    supplied !== undefined
+      ? decodeSentryTransaction(supplied)
+      : context.previousTransactions
+          .map(decodeSentryTransaction)
+          .find((t) => t.txid === txid);
+  if (!tx)
+    fail(
+      'MISSING_COLLATERAL',
+      'The registered collateral transaction is required'
+    );
+  if (tx.txid !== txid || !tx.outputs[index])
+    fail(
+      'COLLATERAL_MISMATCH',
+      'Transaction does not match the registered collateral outpoint'
+    );
+  const output = tx.outputs[index];
+  const script = output.scriptHex;
+  if (/^5220[0-9a-f]{64}$/.test(script)) {
+    const genesis = context.chain.genesisHash;
+    const matchesRoot = (root: Uint8Array) =>
+      nonzero(root) && script === '5220' + hex(root);
+    if (
+      matchesRoot(p.pqOwnerCommitment) ||
+      (nonzero(p.pqOwnerOpening) &&
+        opensCollateral(genesis, script, hex(p.pqOwnerOpening))) ||
+      (p.kind === 'updateRegistrar'
+        ? matchesRoot(p.pqVotingCommitment) || script === hex(p.payoutScript)
+        : opensCollateral(genesis, script, p.candidate.publicKey))
+    )
+      fail(
+        'KEY_REUSE',
+        'Management authority or payout would reuse the registered collateral'
+      );
+  }
+  return output;
+}
+
+function opensCollateral(
+  genesis: string,
+  script: string,
+  publicKey: string
+): boolean {
+  return script === '5220' + sentryP2MRRoot(genesis, 'collateral', publicKey);
+}
+
 function checkOwnerOpening(
   currentRoot: string,
   payload: Extract<
@@ -110,7 +189,8 @@ function checkOwnerOpening(
     | { kind: 'updateRegistrar' }
     | { kind: 'registerOperator' | 'rotateOperator' }
   >,
-  genesisHash: string
+  genesisHash: string,
+  incumbentVoter?: string
 ): void {
   if (
     sentryP2MRRoot(
@@ -122,6 +202,19 @@ function checkOwnerOpening(
   ) {
     fail('WRONG_KEY', 'Owner opening does not match the registered P2MR root');
   }
+  if (
+    incumbentVoter &&
+    sentryP2MRRoot(
+      genesisHash,
+      'voting',
+      hex(payload.pqOwnerOpening),
+      payload.ownerLeafVersion
+    ) === incumbentVoter.toLowerCase()
+  )
+    fail(
+      'KEY_REUSE',
+      'The opened owner key controls the registered voting address'
+    );
   if (
     !nonzero(payload.pqOwnerCommitment) ||
     hex(payload.pqOwnerCommitment) === currentRoot.toLowerCase()
@@ -204,6 +297,8 @@ function reviewManagement(
         p.kind === 'rotateOperator' ||
         p.kind === 'revoke')
   );
+  if (p.kind === 'register' || p.kind === 'updateRegistrar')
+    checkP2MRActivation(hex(p.payoutScript), context, 'payout');
   const isRollover = p.kind === 'updateRegistrar' && !!p.collateralRollover;
   const fee = reviewFunding(
     request,
@@ -234,6 +329,7 @@ function reviewManagement(
     proTxHash = p.proTxHash;
     const candidate = p.candidate;
     const recordBytes = serializePQRecord(candidate, true);
+    checkRegisteredCollateral(context, p);
     const prior = node.pqRecord;
     const candidateChild = fromHex(candidate.childKeyCommitmentHex);
     const candidateGeneration = new DataView(
@@ -314,7 +410,12 @@ function reviewManagement(
         : 'SYS_PQ_GLOBAL_OWNER_REGISTER_V1';
       if (owner) {
         if (!ownerDraft)
-          checkOwnerOpening(owner.commitment, p, context.chain.genesisHash);
+          checkOwnerOpening(
+            owner.commitment,
+            p,
+            context.chain.genesisHash,
+            node.pqVotingCommitment
+          );
         const candidateOpensOwner = sentryP2MRRoot(
           context.chain.genesisHash,
           'owner',
@@ -568,6 +669,7 @@ function reviewManagement(
         ? ''
         : node.pqOwnerRecord?.commitment ?? '';
       if (p.version === 3) {
+        const oldOutput = checkRegisteredCollateral(context, p);
         fields.pqOwnerDerivationNonce = p.ownerKeyVersion
           ? displayHash(p.pqOwnerDerivationNonce)
           : '';
@@ -610,11 +712,6 @@ function reviewManagement(
           );
         if (p.collateralRollover) {
           const prior = node.collateralOutpoint;
-          const oldOutput =
-            prior &&
-            context.previousTransactions
-              .map(decodeSentryTransaction)
-              .find((t) => t.txid === prior.txid)?.outputs[prior.vout];
           const output = tx.outputs[p.collateralRollover.outputIndex];
           const target =
             '5220' +
@@ -630,7 +727,6 @@ function reviewManagement(
           );
           if (
             !prior ||
-            !oldOutput ||
             !tx.inputs.some(
               (i) => i.txid === prior.txid && i.vout === prior.vout
             ) ||
@@ -641,11 +737,8 @@ function reviewManagement(
             target === oldOutput.scriptHex ||
             target === hex(p.payoutScript) ||
             target === node.operatorPayoutScript ||
-            exposedKeys.some(
-              (key) =>
-                target ===
-                '5220' +
-                  sentryP2MRRoot(context.chain.genesisHash, 'collateral', key)
+            exposedKeys.some((key) =>
+              opensCollateral(context.chain.genesisHash, target, key)
             ) ||
             roles.some((r) => target === '5220' + r) ||
             (!ownerDraft && !nonzero(p.pqOwnerCommitment))
@@ -693,7 +786,12 @@ function reviewManagement(
           )
             fail('INVALID_OWNER', 'Invalid current PQ owner record/signature');
           if (!ownerDraft)
-            checkOwnerOpening(owner.commitment, p, context.chain.genesisHash);
+            checkOwnerOpening(
+              owner.commitment,
+              p,
+              context.chain.genesisHash,
+              node.pqVotingCommitment
+            );
           if (
             !ownerDraft &&
             nonzero(p.pqVotingCommitment) &&
@@ -1152,6 +1250,7 @@ function inspectManagement(request: SentryManagementRequest, draft: boolean) {
   }
   return {
     operation: request.operation,
+    requiresRegisteredCollateral: requiresRegisteredCollateral(payload),
     proTxHash: payload.kind === 'register' ? undefined : payload.proTxHash,
     collateral:
       payload.kind === 'register' && !funded
