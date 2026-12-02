@@ -139,3 +139,31 @@ test('refuses a missing or inconsistent parent and another network', async () =>
     )
   ).rejects.toThrow(/selected network/);
 });
+
+test('worker results require the exact payment transcript and a current signing session', async () => {
+  const generated = await generateP2MRPaymentBackup();
+  const address = await previewP2MRPaymentBackup(generated.backup, network);
+  const { genesisHash } = paymentP2MRNetwork(network);
+  const script = Buffer.from(`5220${paymentP2MRRoot(genesisHash, generated.publicKey)}`, 'hex');
+  const parent = new Transaction();
+  parent.addInput(Buffer.alloc(32, 1), 0);
+  parent.addOutput(script, 100000n);
+  const psbt = new Psbt();
+  psbt.addInput({ hash: parent.getHash(), index: 0, nonWitnessUtxo: parent.toBuffer() });
+  psbt.addOutput({ script: Buffer.from('0014' + '03'.repeat(20), 'hex'), value: 90000n });
+  const badSigner = jest.fn(async () => '00'.repeat(7856));
+  await expect(signP2MRPaymentPsbt(psbt, generated.backup, network, address.address, badSigner))
+    .rejects.toThrow(/Invalid P2MR payment signature/);
+  expect(badSigner).toHaveBeenCalledTimes(1);
+  expect(psbt.data.inputs[0]!.finalScriptWitness).toBeUndefined();
+  let active = true;
+  const guard = () => { if (!active) throw new Error('locked'); };
+  const cancelled = async (_secret: string, _digest: string, current: () => void) => {
+    active = false;
+    current();
+    return '';
+  };
+  await expect(signP2MRPaymentPsbt(psbt, generated.backup, network, address.address, cancelled, guard))
+    .rejects.toThrow('locked');
+  expect(psbt.data.inputs[0]!.finalScriptWitness).toBeUndefined();
+});

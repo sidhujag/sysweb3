@@ -417,6 +417,7 @@ export class KeyringCore<
   private sessionPassword: SecureBuffer | null = null;
   private sessionMnemonic: SecureBuffer | null = null; // can be a mnemonic or a zprv, can be changed to a zprv when using an imported wallet
   private privateRecordSessionRevision = 0;
+  private readonly signP2MRPayment?: import('./payment-p2mr').SignP2MRPayment;
   private sessionLifetime = new AbortController();
   private readonly secretLifetime: 'session' | 'operation';
   private publicSession = false;
@@ -437,6 +438,7 @@ export class KeyringCore<
   ) {
     const dependencies = takeKeyringHostBinding(binding);
     this.authority = dependencies.authority;
+    this.signP2MRPayment = dependencies.signP2MRPayment;
     this.secretLifetime = dependencies.secretLifetime;
     this.#sessionOwnership = {
       tracker: dependencies.sessionOwner,
@@ -3243,7 +3245,9 @@ export class KeyringCore<
               psbt,
               decrypted,
               vault.activeNetwork,
-              accountAddress
+              accountAddress,
+              this.signP2MRPayment,
+              assertCurrent
             ),
         };
       } else {

@@ -4,6 +4,7 @@ import {
   decodeP2MRPaymentBackup,
   generateP2MRPaymentBackup,
   p2mrPaymentBackupFromSeed,
+  paymentP2MRBackupPublicKey,
   paymentP2MRKeyCommitment,
   paymentP2MRLeafHash,
   paymentP2MRRoot,
@@ -54,18 +55,25 @@ export async function previewP2MRPaymentBackup(
 
 export { generateP2MRPaymentBackup, p2mrPaymentBackupFromSeed };
 
+export type SignP2MRPayment = (
+  secretKey: string,
+  digest: string,
+  assertCurrent: () => void
+) => Promise<string>;
+
 /** Sign only inputs for the selected payment address, using verified full parents. */
 export async function signP2MRPaymentPsbt(
   psbt: Psbt,
   encodedBackup: string,
   network: INetwork,
-  accountAddress: string
+  accountAddress: string,
+  signLocally?: SignP2MRPayment,
+  assertCurrent: () => void = () => undefined
 ): Promise<Psbt> {
   const { genesisHash, hrp } = paymentP2MRNetwork(network);
-  const { address: derivedAddress, publicKey } = await previewP2MRPaymentBackup(
-    encodedBackup,
-    network
-  );
+  assertCurrent();
+  const publicKey = paymentP2MRBackupPublicKey(encodedBackup);
+  const derivedAddress = paymentAddressForPublicKey(genesisHash, hrp, publicKey);
   if (accountAddress !== derivedAddress)
     throw new Error('P2MR payment account does not match the selected network');
   const approvedScript = Buffer.from(
@@ -108,7 +116,8 @@ export async function signP2MRPaymentPsbt(
     paymentP2MRLeafHash(genesisHash, publicKey),
     'hex'
   );
-  let signed = 0;
+  const approvedPsbt = psbt.toBuffer();
+  const witnesses = new Map<number, Buffer>();
   for (const [index, input] of psbt.data.inputs.entries()) {
     if (input.finalScriptSig || input.finalScriptWitness) continue;
     if (!Buffer.from(scripts[index]!).equals(approvedScript)) continue;
@@ -128,21 +137,28 @@ export async function signP2MRPaymentPsbt(
       encodedBackup,
       genesisHash,
       Buffer.from(digest).toString('hex'),
-      hrp
+      hrp,
+      signLocally && ((secret, hash) => {
+        assertCurrent();
+        return signLocally(secret, hash, assertCurrent);
+      })
     );
+    assertCurrent();
     if (
       opening.address !== derivedAddress ||
       opening.leafHash !== leafHash.toString('hex')
     )
       throw new Error('P2MR signer returned an unexpected payment key');
-    psbt.updateInput(index, {
-      finalScriptWitness: serializeWitness(
-        opening.witness.map((item) => Buffer.from(item, 'hex'))
-      ),
-    });
-    signed += 1;
+    witnesses.set(index, serializeWitness(
+      opening.witness.map((item) => Buffer.from(item, 'hex'))
+    ));
   }
-  if (!signed)
+  if (!witnesses.size)
     throw new Error('PSBT has no unsigned input for this P2MR account');
+  assertCurrent();
+  if (!Buffer.from(approvedPsbt).equals(Buffer.from(psbt.toBuffer())))
+    throw new Error('P2MR payment PSBT changed during signing');
+  for (const [index, finalScriptWitness] of witnesses)
+    psbt.updateInput(index, { finalScriptWitness });
   return psbt;
 }
