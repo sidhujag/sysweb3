@@ -771,7 +771,7 @@ test('blinded TX82/TX86 owner drafts reveal only the authorized action and local
   }
 });
 
-test('owner approval checks the registered collateral and incumbent voter before returning an opening', async () => {
+test('owner approval checks the registered collateral and the voter retained by the operation', async () => {
   const active = { ...chain, era: 'pq-v4' };
   const registration = vectors.pqOwnerRegistration;
   const owner = await deriveSentryOwnerKey(registration.master);
@@ -829,6 +829,11 @@ test('owner approval checks the registered collateral and incumbent voter before
     childKeyCommitmentHex: pq.childKeyCommitmentHex,
     activatedHeight: 0,
   };
+  const independent = {
+    ...ctx,
+    node: { ...node, collateralOutpoint },
+    registeredCollateralTransactionHex: collateral,
+  };
   for (const build of [
     (opening) =>
       buildSentryRegistrarUpdate({
@@ -869,26 +874,50 @@ test('owner approval checks the registered collateral and incumbent voter before
         /collateral/i
       );
     }
-    const independent = {
-      ...ctx,
-      node: { ...node, collateralOutpoint },
-      registeredCollateralTransactionHex: collateral,
-    };
     assert.deepEqual(bindSentryOwnerDraft(draft, independent, local), opened);
-    const reusedVoter = {
-      ...independent,
-      node: {
-        ...independent.node,
-        pqVotingCommitment: sentryP2MRRoot(
-          chain.genesisHash,
-          'voting',
-          owner.publicKey
-        ),
-      },
-    };
-    assert.throws(
-      () => bindSentryOwnerDraft(draft, reusedVoter, local),
-      /vot|delegate/i
+  }
+  const reusedVoter = {
+    ...independent,
+    node: {
+      ...independent.node,
+      pqVotingCommitment: sentryP2MRRoot(
+        chain.genesisHash,
+        'voting',
+        owner.publicKey
+      ),
+    },
+  };
+  const repairOptions = { ...options, node: reusedVoter.node };
+  const keep = buildSentryRegistrarUpdate(repairOptions);
+  assert.throws(() => bindSentryOwnerDraft(keep, reusedVoter, local), {
+    code: 'KEY_REUSE',
+  });
+  const unchanged = buildSentryOperatorUpdate({
+    ...repairOptions,
+    mode: 'initial',
+    candidate,
+  });
+  assert.throws(() => bindSentryOwnerDraft(unchanged, reusedVoter, local), {
+    code: 'KEY_REUSE',
+  });
+  for (const pqVotingCommitment of [registration.votingRoot, '00'.repeat(32)]) {
+    const repair = buildSentryRegistrarUpdate({
+      ...repairOptions,
+      pqVotingCommitment,
+    });
+    const bound = bindSentryOwnerDraft(repair, reusedVoter, local);
+    const signed = await signSentryManagementOperation(
+      bound,
+      reusedVoter,
+      owner
+    );
+    assert.equal(signed.complete, true);
+    assert.equal(
+      await verifySentryManagementOperation(
+        { ...bound, transactionHex: signed.transactionHex },
+        reusedVoter
+      ),
+      true
     );
   }
   const operatorCollateral = previousTransaction(

@@ -183,7 +183,7 @@ function checkOwnerOpening(
     | { kind: 'registerOperator' | 'rotateOperator' }
   >,
   genesisHash: string,
-  incumbentVoter?: string
+  votingCommitment?: string
 ): void {
   if (
     sentryP2MRRoot(
@@ -196,17 +196,17 @@ function checkOwnerOpening(
     fail('WRONG_KEY', 'Owner opening does not match the registered P2MR root');
   }
   if (
-    incumbentVoter &&
+    votingCommitment &&
     sentryP2MRRoot(
       genesisHash,
       'voting',
       hex(payload.pqOwnerOpening),
       payload.ownerLeafVersion
-    ) === incumbentVoter.toLowerCase()
+    ) === votingCommitment.toLowerCase()
   )
     fail(
       'KEY_REUSE',
-      'The opened owner key controls the registered voting address'
+      'The opened owner key cannot serve as the voting delegate'
     );
   if (
     !nonzero(payload.pqOwnerCommitment) ||
@@ -798,21 +798,7 @@ function reviewManagement(
               owner.commitment,
               p,
               context.chain.genesisHash,
-              node.pqVotingCommitment
-            );
-          if (
-            !ownerDraft &&
-            nonzero(p.pqVotingCommitment) &&
-            sentryP2MRRoot(
-              context.chain.genesisHash,
-              'voting',
-              hex(p.pqOwnerOpening),
-              p.ownerLeafVersion
-            ) === hex(p.pqVotingCommitment)
-          )
-            fail(
-              'KEY_REUSE',
-              'An opened owner key cannot serve as the delegate'
+              hex(p.pqVotingCommitment)
             );
           addAuth(
             authorizations,
