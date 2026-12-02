@@ -1,6 +1,7 @@
 import {
   MAX_MONEY,
-  MAX_TX_BYTES,
+  MAX_STANDARD_TX_WEIGHT,
+  MAX_STRIPPED_TX_BYTES,
   Reader,
   amount,
   compactSize,
@@ -253,7 +254,7 @@ export function extractOpReturn(script: Uint8Array): Uint8Array {
       : -1;
   if (
     length < 0 ||
-    length > MAX_TX_BYTES ||
+    length > MAX_STRIPPED_TX_BYTES ||
     (push === 76 && length < 76) ||
     (push === 77 && length <= 255) ||
     (push === 78 && length <= 65535)
@@ -273,6 +274,14 @@ export function encodeTransaction(
 ): Uint8Array {
   const witness =
     includeWitness && tx.inputs.some((input) => input.witness.length);
+  const witnessStacks = witness
+    ? tx.inputs.map((input) =>
+        concat(
+          compactSize(input.witness.length),
+          ...input.witness.map((item) => vector(fromHex(item, 'witness item')))
+        )
+      )
+    : [];
   const encoded = concat(
     integerBytes(tx.version, 4),
     ...(witness ? [Uint8Array.of(0, 1)] : []),
@@ -292,27 +301,27 @@ export function encodeTransaction(
         vector(fromHex(output.scriptHex, 'output script'))
       )
     ),
-    ...(witness
-      ? tx.inputs.map((input) =>
-          concat(
-            compactSize(input.witness.length),
-            ...input.witness.map((item) =>
-              vector(fromHex(item, 'witness item'))
-            )
-          )
-        )
-      : []),
+    ...witnessStacks,
     integerBytes(tx.lockTime, 4)
   );
-  if (encoded.length > MAX_TX_BYTES) fail('LIMIT', 'Transaction is too large');
+  const witnessBytes = witness
+    ? 2 + witnessStacks.reduce((size, stack) => size + stack.length, 0)
+    : 0;
+  standardTransactionWeight(encoded.length - witnessBytes, encoded.length);
   return encoded;
+}
+
+function standardTransactionWeight(strippedSize: number, totalSize: number): number {
+  const weight = strippedSize * 3 + totalSize;
+  if (weight > MAX_STANDARD_TX_WEIGHT) fail('LIMIT', 'Transaction exceeds standard weight');
+  return weight;
 }
 
 /** Strict general Bitcoin-style transaction decoder for funding and service transactions. */
 export function decodeSentryTransaction(
   transactionHex: string
 ): DecodedSentryTransaction {
-  const bytes = fromHex(transactionHex, 'transaction');
+  const bytes = fromHex(transactionHex, 'transaction', undefined, MAX_STANDARD_TX_WEIGHT);
   const reader = new Reader(bytes);
   const version = reader.number(4);
   let witness = false;
@@ -345,7 +354,7 @@ export function decodeSentryTransaction(
       fail('INVALID_AMOUNT', 'Transaction output value exceeds MAX_MONEY');
     outputs.push({
       valueSatoshis: value.toString(),
-      scriptHex: hex(reader.vector(MAX_TX_BYTES)),
+      scriptHex: hex(reader.vector(MAX_STRIPPED_TX_BYTES)),
     });
   }
   if (witness) {
@@ -363,7 +372,7 @@ export function decodeSentryTransaction(
     { version, inputs, outputs, lockTime },
     false
   );
-  const weight = stripped.length * 3 + bytes.length;
+  const weight = standardTransactionWeight(stripped.length, bytes.length);
   return {
     version,
     inputs,

@@ -1,6 +1,6 @@
 import {
   MAX_MONEY,
-  MAX_TX_BYTES,
+  MAX_STRIPPED_TX_BYTES,
   Reader,
   amount,
   concat,
@@ -261,7 +261,7 @@ export function reviewFunding(
     (size, raw) => size + (typeof raw === 'string' ? raw.length : Infinity),
     0
   );
-  if (totalRawLength > 256 * MAX_TX_BYTES * 2)
+  if (totalRawLength > 256 * MAX_STRIPPED_TX_BYTES * 2)
     fail(
       'INVALID_FUNDING',
       'Funding transaction data exceeds the wallet limit'

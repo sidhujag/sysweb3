@@ -1,6 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 
-export const MAX_TX_BYTES = 100_000;
+export const MAX_STANDARD_TX_WEIGHT = 400_000;
+export const MAX_STRIPPED_TX_BYTES = MAX_STANDARD_TX_WEIGHT / 4;
 export const MAX_MONEY = 888_000_000n * 100_000_000n;
 
 export class SentryValidationError extends Error {
@@ -19,13 +20,14 @@ export function fail(code: string, message: string): never {
 export function fromHex(
   value: unknown,
   name = 'hex',
-  length?: number
+  length?: number,
+  maxBytes = MAX_STRIPPED_TX_BYTES
 ): Uint8Array {
   if (
     typeof value !== 'string' ||
     value.length % 2 !== 0 ||
+    value.length > maxBytes * 2 ||
     !/^[0-9a-f]*$/i.test(value) ||
-    value.length > MAX_TX_BYTES * 2 ||
     (length !== undefined && value.length !== length * 2)
   ) {
     fail(
