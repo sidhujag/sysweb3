@@ -512,7 +512,7 @@ test(
   }
 );
 
-test('blinded TX82/TX86 owner drafts reveal only the authorized action and locally bind its exact successor', async () => {
+test('blinded TX82/TX86 owner drafts reveal only the authorized action and locally bind its exact successor', async (t) => {
   const {
     isSentryOwnerDraft,
     validateSentryManagementRequest,
@@ -694,6 +694,79 @@ test('blinded TX82/TX86 owner drafts reveal only the authorized action and local
         bindSentryOwnerDraft(transfer, ctx, choice)
       ),
       true
+    );
+  }
+
+  const incumbent = { ...candidate, activatedHeight: 1440 };
+  const nextTree = fromHex(incumbent.childKeyCommitmentHex);
+  new DataView(nextTree.buffer, nextTree.byteOffset).setUint32(8, 2, true);
+  nextTree.fill(0x91, 16, 48);
+  nextTree.fill(0x92, 48);
+  const next = {
+    ...candidate,
+    keyVersion: 2,
+    publicKey: vectors.globalRotation.candidatePublicKey,
+    childKeyCommitmentHex: hex(nextTree),
+  };
+  for (const [mode, scenario] of [
+    ['rotate', 'active rotation'],
+    ['initial', 'revoked-operator recovery'],
+  ]) {
+    await t.test(
+      `TX86 ${scenario} checks the incumbent and candidate owner roots`,
+      () => {
+        const current = {
+          ...node,
+          pqRecord: incumbent,
+          globalKeyVersion: incumbent.keyVersion,
+          operatorRevoked: mode === 'initial',
+        };
+        const context = { ...ctx, node: current };
+        const build = (ownerFields) =>
+          buildSentryOperatorUpdate({
+            ...options,
+            node: current,
+            mode,
+            candidate: next,
+            ...ownerFields,
+          });
+        for (const key of [incumbent.publicKey, next.publicKey]) {
+          const pqOwnerCommitment = sentryP2MRRoot(
+            chain.genesisHash,
+            'owner',
+            key
+          );
+          const draft = build({ pqOwnerCommitment });
+          const localTransfer = {
+            pqOwnerOpening: registration.opening,
+            pqOwnerCommitment,
+            pqOwnerDerivationNonce: '00'.repeat(32),
+          };
+          const keyReuse = { code: 'KEY_REUSE' };
+          assert.throws(() => reviewSentryOwnerDraft(draft, context), keyReuse);
+          assert.throws(
+            () => bindSentryOwnerDraft(draft, context, localTransfer),
+            keyReuse
+          );
+          assert.throws(
+            () =>
+              reviewSentryManagementOperation(build(localTransfer), context),
+            keyReuse
+          );
+        }
+        const transfer = { ...local, pqOwnerDerivationNonce: '00'.repeat(32) };
+        const draft = build({ pqOwnerCommitment: transfer.pqOwnerCommitment });
+        assert.equal(
+          reviewSentryOwnerDraft(draft, context).fields.ownerSuccessorMode,
+          'transfer'
+        );
+        const bound = bindSentryOwnerDraft(draft, context, transfer);
+        assert.equal(
+          reviewSentryManagementOperation(bound, context).fields
+            .pqOwnerCommitment,
+          transfer.pqOwnerCommitment
+        );
+      }
     );
   }
 });

@@ -423,21 +423,28 @@ function reviewManagement(
           'voting',
           candidate.publicKey
         );
+        const nextOwnerRoot = hex(p.pqOwnerCommitment);
         if (
-          candidateOpensOwner === hex(p.pqOwnerCommitment) ||
+          candidateOpensOwner === nextOwnerRoot ||
+          (prior &&
+            sentryP2MRRoot(
+              context.chain.genesisHash,
+              'owner',
+              prior.publicKey
+            ) === nextOwnerRoot) ||
           candidate.publicKey.toLowerCase() === hex(p.pqOwnerOpening) ||
           (nonzero(p.pqOwnerCommitment) &&
-            hex(p.pqOwnerCommitment) === node.pqVotingCommitment) ||
+            nextOwnerRoot === node.pqVotingCommitment) ||
           candidateOpensVoter === node.pqVotingCommitment ||
           [node.payoutScript, node.operatorPayoutScript].includes(
-            '5220' + hex(p.pqOwnerCommitment)
+            '5220' + nextOwnerRoot
           )
         )
           fail(
             'KEY_REUSE',
             'Operator and owner, voting and payout authorities must be independent'
           );
-        fields.pqOwnerCommitment = hex(p.pqOwnerCommitment);
+        fields.pqOwnerCommitment = nextOwnerRoot;
         fields.pqOwnerDerivationNonce = displayHash(p.pqOwnerDerivationNonce);
         if (nonzero(p.pqOwnerCommitment))
           fields.ownerAddress = sentryP2MRAddress(
