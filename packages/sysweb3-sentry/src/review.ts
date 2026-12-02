@@ -141,7 +141,7 @@ export function serializePQRecord(
   const firstEpoch = reader.number(4);
   if (
     version !== 1 ||
-    profile !== 1 ||
+    profile !== 2 ||
     usage !== 235 ||
     depth !== 16 ||
     generation < 1 ||

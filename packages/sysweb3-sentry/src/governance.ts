@@ -3,6 +3,7 @@ import { base64 } from '@scure/base';
 import {
   concat,
   displayHash,
+  equal,
   fail,
   fromHex,
   hash256,
@@ -12,11 +13,22 @@ import {
   object,
   uint,
 } from './bytes.js';
+import { sentryP2MRRoot } from './p2mr.js';
 import { sentryKeyId } from './management.js';
 
 import type { SentryAuthorityKey } from './management-types.js';
 
 export const MAX_GOVERNANCE_VOTE_NODES = 20;
+export const PQ_FUNDING_VOTE_BYTES = 7962;
+const FUNDING_DOMAIN = new TextEncoder().encode(
+  'SYS_PQ_GOV_PROPOSAL_FUNDING_VOTE_V1'
+);
+const FUNDING_VERSION = 2;
+
+interface SigningBlock {
+  hash: string;
+  height: number;
+}
 export interface SentryGovernanceOutpoint {
   txid: string;
   vout: number;
@@ -35,12 +47,16 @@ export interface SentryGovernanceVoteFields {
 export interface SentryGovernanceVoteRequest
   extends Omit<SentryGovernanceVoteFields, 'collateralOutpoint'> {
   version: 1;
-  chain: { genesisHash: string; era: 'legacy-v3' };
+  chain: { genesisHash: string; era: 'legacy-v3' | 'pq-v4' };
+  /** Optional PQ anchor, independently resolved and checked by the wallet. */
+  signingBlock?: SigningBlock;
   nodes: SentryGovernanceVoteNode[];
 }
 export interface SentryGovernanceVotingNode extends SentryGovernanceVoteNode {
-  /** Current voting Hash160 from independently resolved node registration. */
+  /** Registered Hash160 on legacy networks, raw voting P2MR root on PQ networks. */
   votingKeyId: string;
+  votingKeyVersion?: number;
+  votingKeyActivatedHeight?: number;
   valid: true;
 }
 export interface SentryGovernanceVoteContext {
@@ -50,9 +66,12 @@ export interface SentryGovernanceVoteContext {
   /** Presentation metadata from the independently resolved proposal; not signed. */
   proposal?: { name: string; url?: string };
   now: number;
+  /** Independently resolved reference block used for PQ funding votes. */
+  signingBlock?: SigningBlock;
   nodes: SentryGovernanceVotingNode[];
 }
 export interface SentryGovernanceVoteReview {
+  signingBlock?: SigningBlock;
   request: SentryGovernanceVoteRequest;
   proposal?: { name: string; url?: string };
   nodes: Array<
@@ -60,7 +79,7 @@ export interface SentryGovernanceVoteReview {
   >;
 }
 export interface SentryGovernanceVoteResponse extends SentryGovernanceVoteNode {
-  /** Canonical base64 of Core's 65-byte recoverable ECDSA signature. */
+  /** Canonical base64 of the era's Core funding authorization. */
   voteSig: string;
   /** Core uint256 display order; digest() returns the raw signing bytes instead. */
   signatureHash: string;
@@ -99,12 +118,21 @@ function outpoint(value: unknown): SentryGovernanceOutpoint {
 }
 function node(
   value: unknown,
-  trusted = false
+  trusted = false,
+  signingBlock?: SigningBlock
 ): SentryGovernanceVotingNode | SentryGovernanceVoteNode {
   const n = object(
     value,
     trusted
-      ? ['proTxHash', 'collateralOutpoint', 'votingKeyId', 'valid']
+      ? [
+          'proTxHash',
+          'collateralOutpoint',
+          'votingKeyId',
+          'valid',
+          ...(signingBlock
+            ? ['votingKeyVersion', 'votingKeyActivatedHeight']
+            : []),
+        ]
       : ['proTxHash', 'collateralOutpoint'],
     'voting node'
   );
@@ -115,19 +143,33 @@ function node(
   if (!trusted) return result;
   if (n.valid !== true)
     fail('INVALID_NODE', 'Voting node is not currently valid');
+  if (signingBlock) {
+    const version = uint(n.votingKeyVersion, 32, 'voting key version');
+    const height = uint(
+      n.votingKeyActivatedHeight,
+      32,
+      'voting key activation height'
+    );
+    if (version === 0 || height > signingBlock.height)
+      fail('INVALID_NODE', 'Voting key was not active at the signing block');
+    return {
+      ...result,
+      votingKeyId: canonicalHash(n.votingKeyId, 'voting root'),
+      votingKeyVersion: version,
+      votingKeyActivatedHeight: height,
+      valid: true,
+    };
+  }
   return {
     ...result,
     votingKeyId: canonicalHash(n.votingKeyId, 'voting key ID', 20),
     valid: true,
   };
 }
-function chain(value: unknown, legacyOnly = true) {
+function chain(value: unknown) {
   const c = object(value, ['genesisHash', 'era'], 'chain');
-  if (c.era !== 'legacy-v3' && (legacyOnly || c.era !== 'pq-v4'))
-    fail(
-      'UNSUPPORTED_ERA',
-      'Pali governance voting currently supports legacy secp256k1 only'
-    );
+  if (c.era !== 'legacy-v3' && c.era !== 'pq-v4')
+    fail('UNSUPPORTED_ERA', 'Unsupported sentry governance era');
   return {
     genesisHash: canonicalHash(c.genesisHash, 'genesis hash'),
     era: c.era as 'legacy-v3' | 'pq-v4',
@@ -162,6 +204,7 @@ export function validateSentryGovernanceVoteRequest(
     [
       'version',
       'chain',
+      'signingBlock',
       'proposalHash',
       'signal',
       'outcome',
@@ -173,6 +216,10 @@ export function validateSentryGovernanceVoteRequest(
   if (r.version !== 1)
     fail('UNSUPPORTED_VERSION', 'Unsupported governance vote request');
   const c = chain(r.chain);
+  if (r.signingBlock !== undefined && c.era !== 'pq-v4')
+    fail('INVALID_BLOCK', 'Only PQ funding votes carry a signing block');
+  const requestedBlock =
+    r.signingBlock === undefined ? undefined : readSigningBlock(r.signingBlock);
   if (
     !Array.isArray(r.nodes) ||
     r.nodes.length < 1 ||
@@ -197,7 +244,8 @@ export function validateSentryGovernanceVoteRequest(
   });
   return {
     version: 1,
-    chain: { ...c, era: 'legacy-v3' },
+    chain: c,
+    ...(requestedBlock ? { signingBlock: requestedBlock } : {}),
     proposalHash: f.proposalHash,
     signal: f.signal,
     outcome: f.outcome,
@@ -240,12 +288,33 @@ export async function governanceVotingKeyIds(
     uncompressed: sentryKeyId(hex(point.toBytes(false))),
   };
 }
+function readSigningBlock(value: unknown): SigningBlock {
+  const block = object(value, ['hash', 'height'], 'signing block');
+  const height = uint(block.height, 32, 'signing block height');
+  if (height > 0x7fffffff)
+    fail('INVALID_HEIGHT', 'Signing height exceeds the Core range');
+  return { height, hash: canonicalHash(block.hash, 'signing block hash') };
+}
+
+function fundingHeader(
+  block: SigningBlock,
+  node: SentryGovernanceVotingNode
+): Uint8Array {
+  return concat(
+    integerBytes(FUNDING_VERSION, 2),
+    integerBytes(block.height, 4),
+    hashBytes(block.hash),
+    hashBytes(node.proTxHash),
+    integerBytes(node.votingKeyVersion!, 4)
+  );
+}
+
 export function reviewSentryGovernanceVote(
   value: unknown,
   context: SentryGovernanceVoteContext
 ): SentryGovernanceVoteReview {
   const request = validateSentryGovernanceVoteRequest(value);
-  const c = chain(context.chain, false);
+  const c = chain(context.chain);
   if (
     c.era !== request.chain.era ||
     c.genesisHash !== request.chain.genesisHash
@@ -289,8 +358,19 @@ export function reviewSentryGovernanceVote(
     context.nodes.length !== request.nodes.length
   )
     fail('NODE_MISMATCH', 'Every voting node requires verified context');
+  const block =
+    c.era === 'pq-v4' ? readSigningBlock(context.signingBlock) : undefined;
+  if (
+    request.signingBlock &&
+    (block?.hash !== request.signingBlock.hash ||
+      block?.height !== request.signingBlock.height)
+  )
+    fail(
+      'BLOCK_MISMATCH',
+      'The requested signing block differs from the verified anchor'
+    );
   const verified = context.nodes.map(
-    (n) => node(n, true) as SentryGovernanceVotingNode
+    (n) => node(n, true, block) as SentryGovernanceVotingNode
   );
   if (new Set(verified.map((n) => n.proTxHash)).size !== verified.length)
     fail('DUPLICATE_NODE', 'Duplicate verified voting node');
@@ -312,13 +392,33 @@ export function reviewSentryGovernanceVote(
       timestamp: request.timestamp,
       collateralOutpoint: n.collateralOutpoint,
     };
+    const voteDigest = governanceVoteDigest(f);
+    const digest = block
+      ? hex(
+          hash256(
+            concat(
+              FUNDING_DOMAIN,
+              hashBytes(c.genesisHash),
+              fundingHeader(block, v),
+              fromHex(v.votingKeyId),
+              integerBytes(v.votingKeyActivatedHeight!, 4),
+              fromHex(voteDigest)
+            )
+          )
+        )
+      : voteDigest;
     return {
       ...v,
-      digest: governanceVoteDigest(f),
+      digest,
       voteHash: governanceVoteHash(f),
     };
   });
-  return { request, ...(proposal ? { proposal } : {}), nodes };
+  return {
+    request,
+    ...(proposal ? { proposal } : {}),
+    ...(block ? { signingBlock: block } : {}),
+    nodes,
+  };
 }
 export async function signSentryGovernanceVote(
   value: unknown,
@@ -329,6 +429,54 @@ export async function signSentryGovernanceVote(
   const review = reviewSentryGovernanceVote(value, context);
   const n = review.nodes.find((n) => n.proTxHash === proTxHash);
   if (!n) fail('NODE_MISMATCH', 'Selected voting node was not approved');
+  if (review.request.chain.era === 'pq-v4') {
+    if (key.role !== 'voting' || key.scheme !== 'slh-dsa-shake-128s')
+      fail(
+        'INVALID_KEY_ROLE',
+        'PQ funding votes require the delegated SLH voting key'
+      );
+    const block = review.signingBlock!;
+    const publicKey = fromHex(key.publicKey, 'voting public key', 32);
+    if (
+      sentryP2MRRoot(
+        review.request.chain.genesisHash,
+        'voting',
+        key.publicKey
+      ) !== n.votingKeyId
+    )
+      fail('WRONG_KEY', 'Key does not match the registered voting root');
+    const secret = fromHex(key.secretKey, 'voting secret', 64);
+    try {
+      const { slh_dsa_shake_128s } = await import(
+        '@noble/post-quantum/slh-dsa.js'
+      );
+      const digest = fromHex(n.digest);
+      const signature = slh_dsa_shake_128s.sign(digest, secret, {
+        context: FUNDING_DOMAIN,
+        extraEntropy: false,
+      });
+      if (
+        !slh_dsa_shake_128s.verify(signature, digest, publicKey, {
+          context: FUNDING_DOMAIN,
+        })
+      )
+        fail(
+          'SIGNATURE_FAILED',
+          'Signature did not verify against the registered voting key'
+        );
+      return {
+        proTxHash: n.proTxHash,
+        collateralOutpoint: n.collateralOutpoint,
+        voteSig: base64.encode(
+          concat(fundingHeader(block, n), publicKey, signature)
+        ),
+        signatureHash: displayHash(digest),
+        voteHash: n.voteHash,
+      };
+    } finally {
+      secret.fill(0);
+    }
+  }
   if (key.role !== 'voting' || key.scheme !== 'secp256k1')
     fail(
       'INVALID_KEY_ROLE',
@@ -388,16 +536,38 @@ export async function verifySentryGovernanceVote(
       r.signatureHash !== displayHash(fromHex(n.digest)) ||
       r.voteHash !== n.voteHash ||
       typeof r.voteSig !== 'string' ||
-      r.voteSig.length !== 88
+      r.voteSig.length !==
+        (review.request.chain.era === 'pq-v4'
+          ? 4 * Math.ceil(PQ_FUNDING_VOTE_BYTES / 3)
+          : 88)
     )
       return false;
     const signature = base64.decode(r.voteSig);
-    if (
-      base64.encode(signature) !== r.voteSig ||
-      signature.length !== 65 ||
-      signature[0] < 27 ||
-      signature[0] > 34
-    )
+    if (base64.encode(signature) !== r.voteSig) return false;
+    if (review.request.chain.era === 'pq-v4') {
+      const header = fundingHeader(review.signingBlock!, n);
+      const publicKey = signature.subarray(header.length, header.length + 32);
+      if (
+        signature.length !== PQ_FUNDING_VOTE_BYTES ||
+        !equal(signature.subarray(0, header.length), header) ||
+        sentryP2MRRoot(
+          review.request.chain.genesisHash,
+          'voting',
+          hex(publicKey)
+        ) !== n.votingKeyId
+      )
+        return false;
+      const { slh_dsa_shake_128s } = await import(
+        '@noble/post-quantum/slh-dsa.js'
+      );
+      return slh_dsa_shake_128s.verify(
+        signature.subarray(header.length + 32),
+        fromHex(n.digest),
+        publicKey,
+        { context: FUNDING_DOMAIN }
+      );
+    }
+    if (signature.length !== 65 || signature[0] < 27 || signature[0] > 34)
       return false;
     const { secp256k1 } = await import('@noble/curves/secp256k1.js');
     if (secp256k1.Signature.fromBytes(signature.slice(1), 'compact').hasHighS())

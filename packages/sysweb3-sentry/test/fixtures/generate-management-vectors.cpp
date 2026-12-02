@@ -7,6 +7,11 @@
 #include <util/strencodings.h>
 #include <llmq/pq_global_auth.h>
 #include <evo/pq_providertx.h>
+#include <evo/pq_voting_key.h>
+#include <evo/providertx.h>
+#include <wallet/pqkey.h>
+#include <util/translation.h>
+const std::function<std::string(const char*)> G_TRANSLATION_FUN{};
 #include <dashbls/bls.hpp>
 #include <secp256k1.h>
 #include <secp256k1_recovery.h>
@@ -60,13 +65,58 @@ int main() {
     slhdsa::Signature popsig{};ctx=llmq::pq::GetGlobalAuthContext(llmq::pq::GlobalAuthPurpose::GLOBAL_REGISTRATION);if(!slhdsa::SignDeterministic(*key,Span<const uint8_t>{pophash->begin(),32},ctx,popsig))return 7;
     std::printf("\"pqRevoke\":{\"digest\":\"%s\",\"signature\":\"%s\"},\"globalInitial\":{\"ownerDigest\":\"%s\",\"ownerSignature\":\"%s\",\"operatorDigest\":\"%s\",\"operatorSignature\":\"%s\"},",hex(*revoke_pq_hash).c_str(),hex(revoke_pq_sig).c_str(),hex(*ownerhash).c_str(),hex(secpsign(*ownerhash)).c_str(),hex(*pophash).c_str(),hex(popsig).c_str());
     const auto signpq=[&](uint256 digest,std::string context){slhdsa::Signature out{};if(!slhdsa::SignDeterministic(*key,Span<const uint8_t>{digest.begin(),32},Span<const uint8_t>{reinterpret_cast<const uint8_t*>(context.data()),context.size()},out))std::abort();return out;};
-    std::array<uint8_t,32> pqvoting{};pqvoting.fill(0x99);
-    CDataStream pqreg(SER_GETHASH,0);pqreg<<uint16_t{3}<<uint16_t{0}<<uint16_t{0}<<collateral<<uint32_t{2};raw(pqreg,service);raw(pqreg,port);raw(pqreg,owner);raw(pqreg,voting);pqreg<<uint16_t{250}<<payout<<inputhash<<pqvoting<<record.public_key;
-    CDataStream pqregauth(SER_GETHASH,0);pqregauth<<std::string{"SYS_PQ_OWNER_PROREG_V1"}<<genesis<<int32_t{80}<<hash256(pqreg);const auto pqregdigest=hash256(pqregauth);
-    CDataStream pqregistrar(SER_GETHASH,0);pqregistrar<<uint16_t{3}<<protx<<uint16_t{0};raw(pqregistrar,voting);pqregistrar<<payout<<inputhash<<pqvoting<<record.public_key<<uint32_t{1};
-    CDataStream pqregistrarauth(SER_GETHASH,0);pqregistrarauth<<std::string{"SYS_PQ_OWNER_REGISTRAR_V1"}<<genesis<<int32_t{82}<<hash256(pqregistrar);const auto pqregistrardigest=hash256(pqregistrarauth);
-    op.version=2;op.owner_key_version=1;const auto pqownerhash=llmq::pq::GetGlobalOwnerRegistrationAuthorizationHash(genesis,op);if(!pqownerhash)return 8;
-    auto next=record;next.key_version=2;next.activated_height=0;slhdsa::KeyGenerationSeed nextseed{};nextseed.fill(1);auto nextkey=slhdsa::GenerateSecretKey(nextseed);if(!nextkey||!nextkey->GetPublicKey(next.public_key))return 9;
-    const auto rotation=llmq::pq::GetGlobalRotationAuthorizationHash(genesis,protx,record,next,inputhash);if(!rotation)return 10;
-    std::printf("\"pqOwnerRegistration\":{\"preimage\":\"%s\",\"digest\":\"%s\",\"proofHash\":\"%s\"},\"pqRegistrar\":{\"preimage\":\"%s\",\"digest\":\"%s\",\"updateSignatureHash\":\"%s\",\"proofHash\":\"%s\"},\"globalPQOwner\":{\"digest\":\"%s\",\"signatureHash\":\"%s\"},\"globalRotation\":{\"candidatePublicKey\":\"%s\",\"digest\":\"%s\",\"signatureHash\":\"%s\"}}\n",hex(pqreg).c_str(),hex(pqregdigest).c_str(),hex(hash256(signpq(pqregdigest,"SYS_PQ_OWNER_PROOF_V1"))).c_str(),hex(pqregistrar).c_str(),hex(pqregistrardigest).c_str(),hex(hash256(signpq(pqregistrardigest,"SYS_PQ_OWNER_UPDATE_V1"))).c_str(),hex(hash256(signpq(pqregistrardigest,"SYS_PQ_OWNER_PROOF_V1"))).c_str(),hex(*pqownerhash).c_str(),hex(hash256(signpq(*pqownerhash,"SYS_PQ_GLOBAL_OWNER_REGISTER_V2"))).c_str(),hex(next.public_key).c_str(),hex(*rotation).c_str(),hex(hash256(signpq(*rotation,"SYS_PQ_GLOBAL_ROTATE_V1"))).c_str());
+    wallet::CKeyingMaterial master(64);
+    for (size_t i = 0; i < 32; ++i) master[i] = static_cast<uint8_t>(i);
+    std::copy(genesis.begin(), genesis.end(), master.begin() + 32);
+    uint256 nonce;
+    for (size_t i = 0; i < 32; ++i) nonce.begin()[i] = static_cast<uint8_t>(31 - i);
+    const auto signer = wallet::DeriveOwnerSigningKey(master);
+    const auto successor = wallet::DeriveOwnerSigningKey(master, &protx, 2, nonce);
+    slhdsa::PublicKey opening{}, successor_key{};
+    if (!signer || !successor || !signer->GetPublicKey(opening) || !successor->GetPublicKey(successor_key)) return 8;
+    const auto owner_root = llmq::pq::OwnerAuthorityCommitment(genesis, opening);
+    const auto next_root = llmq::pq::OwnerAuthorityCommitment(genesis, successor_key);
+    slhdsa::PublicKey voting_key{};
+    voting_key.fill(0x99);
+    const auto voting_root = llmq::pq::VotingAuthorityCommitment(genesis, voting_key);
+    auto owner_sign = [&](const uint256& digest, std::string_view domain) {
+        slhdsa::Signature sig{};
+        if (!slhdsa::SignDeterministic(*signer, std::span{digest.begin(), digest.size()},
+            std::span{reinterpret_cast<const uint8_t*>(domain.data()), domain.size()}, sig)) std::abort();
+        return hex(hash256(sig));
+    };
+    CDataStream reg(SER_GETHASH, 0);
+    reg << uint16_t{3} << uint16_t{0} << uint16_t{0} << collateral << uint32_t{2};
+    raw(reg, service); raw(reg, port); raw(reg, owner); raw(reg, voting);
+    reg << uint16_t{250} << payout << inputhash << voting_root << owner_root;
+    CProUpRegTx update;
+    update.nVersion = update.PQ_VERSION;
+    update.proTxHash = protx;
+    std::copy(voting.begin(), voting.end(), update.keyIDVoting.begin());
+    update.scriptPayout = CScript{payout.begin(), payout.end()};
+    update.inputsHash = inputhash;
+    update.pqVotingCommitment = voting_root;
+    update.pqOwnerOpening = opening;
+    update.pqOwnerCommitment = next_root;
+    update.ownerKeyVersion = 1;
+    update.pqOwnerDerivationNonce = nonce;
+    CDataStream update_bytes(SER_GETHASH, 0);
+    update_bytes << update;
+    const auto update_hash = GetProUpRegOwnerAuthorizationHash(genesis, update);
+    op.version = 2; op.owner_key_version = 1; op.owner_opening = opening;
+    op.next_owner_commitment = next_root; op.next_owner_nonce = nonce;
+    const auto initial_hash = llmq::pq::GetGlobalOwnerRegistrationAuthorizationHash(genesis, op);
+    auto next = record;
+    next.key_version = 2; next.activated_height = 0;
+    slhdsa::KeyGenerationSeed next_seed{}; next_seed.fill(1);
+    auto next_key = slhdsa::GenerateSecretKey(next_seed);
+    if (!next_key || !next_key->GetPublicKey(next.public_key)) return 9;
+    op.operation = llmq::pq::GlobalKeyOperation::ROTATE; op.candidate = next;
+    const auto owner_rotation = llmq::pq::GetGlobalOwnerRegistrationAuthorizationHash(genesis, op);
+    const auto operator_rotation = llmq::pq::GetGlobalRotationAuthorizationHash(genesis, protx, record, next, inputhash);
+    if (!initial_hash || !owner_rotation || !operator_rotation) return 10;
+    std::printf("\"pqOwnerRegistration\":{\"preimage\":\"%s\",\"master\":\"%s\",\"opening\":\"%s\",\"ownerRoot\":\"%s\",\"votingRoot\":\"%s\"},",hex(reg).c_str(),hex(master).c_str(),hex(opening).c_str(),hex(owner_root).c_str(),hex(voting_root).c_str());
+    std::printf("\"pqRegistrar\":{\"preimage\":\"%s\",\"digest\":\"%s\",\"nonce\":\"%s\",\"successorKey\":\"%s\",\"successorRoot\":\"%s\",\"updateSignatureHash\":\"%s\"},",hex(update_bytes).c_str(),hex(update_hash).c_str(),nonce.GetHex().c_str(),hex(successor_key).c_str(),hex(next_root).c_str(),owner_sign(update_hash,llmq::pq::PQ_OWNER_UPDATE_CONTEXT).c_str());
+    std::printf("\"globalPQOwner\":{\"digest\":\"%s\",\"signatureHash\":\"%s\"},",hex(*initial_hash).c_str(),owner_sign(*initial_hash,llmq::pq::PQ_GLOBAL_OWNER_REGISTER_CONTEXT).c_str());
+    std::printf("\"globalRotation\":{\"candidatePublicKey\":\"%s\",\"digest\":\"%s\",\"signatureHash\":\"%s\",\"ownerDigest\":\"%s\",\"ownerSignatureHash\":\"%s\"}}\n",hex(next.public_key).c_str(),hex(*operator_rotation).c_str(),hex(hash256(signpq(*operator_rotation,"SYS_PQ_GLOBAL_ROTATE_V1"))).c_str(),hex(*owner_rotation).c_str(),owner_sign(*owner_rotation,llmq::pq::PQ_GLOBAL_OWNER_REGISTER_CONTEXT).c_str());
 }

@@ -148,6 +148,29 @@ present. `signed` is a presence marker, not a substitute for verification.
 Wallet UI chooses local keys by role and must not offer an operator key as an
 owner/collateral key. Never forward the key object into a dapp message.
 
+An enrolled owner's `pqOwnerRecord.commitment` is the raw 32-byte root.
+`keyVersion` tracks rotations and `derivationNonce` uses Core RPC display
+order. The update provides `pqOwnerOpening`, `pqOwnerCommitment` (the
+successor), and `pqOwnerDerivationNonce`. An automatic successor must match
+the locally derived key for that nonce and the next owner version. A zero
+nonce is an explicit transfer. The voting state stores `pqVotingCommitment`.
+Funding a new collateral output or rolling one over requires the caller's
+independent `approvedCollateralScript` in trusted wallet context.
+
+An unsigned TX82 or TX86 draft for an enrolled owner can omit its opening.
+`isSentryOwnerDraft`, `inspectSentryOwnerDraft` and `reviewSentryOwnerDraft`
+handle that form. The owner slot identifies the registered root and leaves the
+digest empty until binding. A zero successor and zero nonce request automatic
+rotation. A nonzero successor and zero nonce request transfer to that exact
+address. Both require zero signature bytes and unsigned fee inputs.
+
+After approval the wallet calls `bindSentryOwnerDraft(request, context,
+{pqOwnerOpening, pqOwnerCommitment, pqOwnerDerivationNonce})` with the local
+key and its independently derived or explicitly approved successor. The result
+passes ordinary review and signing. `matchesSentryManagementIntent` permits
+only the requested owner fields and signatures to be filled. Verify signatures
+and signer identity with the wallet's active chain context before submission.
+
 The context additionally supplies trusted network address prefixes for the
 Core collateral signing message, a complete node owner/voting state, or the
 exact external collateral transaction and chain's required collateral value.
@@ -209,3 +232,13 @@ fresh registration context; the signature itself cannot provide those bindings.
 `GetHash` orders signal before outcome, unlike `GetSignatureHash`. Native Core
 golden vectors cover both orders, all three outcomes and both key encodings.
 They exercise signature verification, not live governance-object acceptance.
+
+## PQ governance funding votes
+
+Set the chain era to `pq-v4`. The wallet resolves the signing block and
+checks its hash and height against its own chain source. Each trusted node
+supplies the raw voting P2MR root as `votingKeyId`, the registered
+`votingKeyVersion` and `votingKeyActivatedHeight`. The signed digest includes
+the genesis, anchor, sentry, delegate root and version and the vote.
+`voteSig` encodes the 7,962-byte version-2 envelope. The corresponding
+legacy response uses a 65-byte compact signature.

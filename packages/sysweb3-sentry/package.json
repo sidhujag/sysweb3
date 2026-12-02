@@ -1,6 +1,6 @@
 {
   "name": "@sidhujag/sysweb3-sentry",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Local operator authorization and canonical transaction codecs for Syscoin Sentry nodes",
   "type": "module",
   "sideEffects": false,
@@ -14,6 +14,10 @@
     "./classical-public-key": {
       "types": "./dist/classical-public-key.d.ts",
       "import": "./dist/classical-public-key.js"
+    },
+    "./p2mr": {
+      "types": "./dist/p2mr.d.ts",
+      "import": "./dist/p2mr.js"
     }
   },
   "files": [

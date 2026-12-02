@@ -28,15 +28,21 @@ export {
   buildSentryRevocation,
   buildSentryOperatorUpdate,
   validateSentryManagementRequest,
+  validateSentryOwnerDraft,
+  isSentryOwnerDraft,
   sentryKeyIdFromAddress,
 } from './management-codec.js';
 export {
   importSentryAuthorityKey,
   sentryKeyId,
   reviewSentryManagementOperation,
+  reviewSentryOwnerDraft,
+  inspectSentryOwnerDraft,
+  bindSentryOwnerDraft,
   signSentryManagementOperation,
   verifySentryManagementOperation,
   matchesSentryManagementIntent,
   inspectSentryManagementOperation,
   getSentryManagementCapabilities,
 } from './management.js';
+export * from './p2mr.js';

@@ -45,7 +45,7 @@ test(
     );
     const commitment = concat(
       integerBytes(1, 2),
-      integerBytes(1, 2),
+      integerBytes(2, 2),
       integerBytes(235, 2),
       integerBytes(16, 2),
       integerBytes(1, 4),
