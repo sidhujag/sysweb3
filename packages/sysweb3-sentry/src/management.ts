@@ -11,13 +11,13 @@ import {
   hex,
   integerBytes,
   nonzero,
-  uint,
   vector,
 } from './bytes.js';
 import {
   decodeSentryTransaction,
   encodeTransaction,
   opReturn,
+  validateOwnerRecord,
 } from './codec.js';
 import {
   MANAGEMENT_TX_VERSION,
@@ -27,6 +27,7 @@ import {
   isEnrolledOwnerPayload,
   isSentryOwnerDraft,
   validateSentryOwnerDraft,
+  validateRegistrarEnrollment,
   registrationMessage,
   registrationMessageDigest,
   scriptAddress,
@@ -190,19 +191,18 @@ function reviewManagement(
       'Wallet chain/activation state differs from request'
     );
   const owner = context.node?.pqOwnerRecord;
-  if (
-    owner &&
-    (uint(owner.keyVersion, 32, 'owner key version') === 0 ||
-      !Number.isSafeInteger(owner.activatedHeight) ||
-      owner.activatedHeight < 0 ||
-      !nonzero(fromHex(owner.commitment, 'owner P2MR root', 32)))
-  )
-    fail('INVALID_OWNER', 'Invalid current owner key record');
   const tx = decodeSentryTransaction(request.transactionHex);
   const { payload: p, outputIndex } = managementPayload(
     request.transactionHex,
     undefined,
     ownerDraft
+  );
+  validateOwnerRecord(
+    owner,
+    request.chain.era === 'pq-v4' &&
+      (p.kind === 'registerOperator' ||
+        p.kind === 'rotateOperator' ||
+        p.kind === 'revoke')
   );
   const isRollover = p.kind === 'updateRegistrar' && !!p.collateralRollover;
   const fee = reviewFunding(
@@ -541,29 +541,13 @@ function reviewManagement(
       fail('NODE_MISMATCH', 'Wallet must fetch the registered target node');
     proTxHash = p.proTxHash;
     if (p.kind === 'updateRegistrar') {
-      if (request.chain.era === 'legacy-v3' && p.version === 3) {
-        if (
-          !context.allowOwnerPreparation ||
-          (!ownerDraft && !nonzero(p.pqOwnerCommitment)) ||
-          hex(p.votingKeyId) !== node.votingKeyId.toLowerCase() ||
-          hex(p.payoutScript) !== node.payoutScript.toLowerCase() ||
-          (node.pqVotingCommitment &&
-            nonzero(fromHex(node.pqVotingCommitment)) &&
-            hex(p.pqVotingCommitment) !==
-              hex(
-                fromHex(
-                  node.pqVotingCommitment ?? '00'.repeat(32),
-                  'current PQ voting key',
-                  32
-                )
-              ))
-        ) {
-          fail(
-            'ERA_MISMATCH',
-            'Only authorized owner-preparation fields may change before activation'
-          );
-        }
-      }
+      if (
+        request.chain.era === 'legacy-v3' &&
+        p.version === 3 &&
+        !context.allowOwnerPreparation
+      )
+        fail('ERA_MISMATCH', 'Core has not enabled owner preparation');
+      validateRegistrarEnrollment(p, node, request.chain, ownerDraft);
       scriptAddress(p.payoutScript, context.network);
       fields.previousPayoutAddress = scriptAddress(
         fromHex(node.payoutScript),

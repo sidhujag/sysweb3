@@ -6,6 +6,11 @@ import {
 import { encodeTransaction } from '../dist/codec.js';
 import { hex } from '../dist/bytes.js';
 
+export const PQ_OWNER = {
+  commitment: 'a7'.repeat(32),
+  keyVersion: 1,
+  activatedHeight: 100,
+};
 export const BLS_SK = '00'.repeat(31) + '01';
 export const GENESIS = '12'.repeat(32);
 export const PRO_TX = '23'.repeat(32);

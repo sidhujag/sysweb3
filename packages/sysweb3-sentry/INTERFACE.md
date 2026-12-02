@@ -177,6 +177,14 @@ exact external collateral transaction and chain's required collateral value.
 Only trusted Core preparation capabilities may set `allowOwnerPreparation` or
 `allowOperatorPreparation`; these are not public request fields.
 
+After PQ activation, service updates, revocation and operator setup or rotation
+require the confirmed parent's `node.pqOwnerRecord`. A sentry with a legacy
+owner can authorize its first PQ owner with a registrar update. Preparation and
+this first enrollment preserve the registered payout and legacy voter. Supply
+`node.pqVotingCommitment` for every previously enrolled voter, including a
+32-byte zero commitment for a revoked voter. Omit the field for a never-enrolled
+voter, who may receive its first commitment in the owner update.
+
 PQ operator `candidate` includes the exact canonical child-tree commitment and
 must have activation height zero. The node's separate setup process generates
 the corresponding WOTS tree; this transaction codec does not invent one.
@@ -238,7 +246,10 @@ They exercise signature verification, not live governance-object acceptance.
 Set the chain era to `pq-v4`. The wallet resolves the signing block and
 checks its hash and height against its own chain source. Each trusted node
 supplies the raw voting P2MR root as `votingKeyId`, the registered
-`votingKeyVersion` and `votingKeyActivatedHeight`. The signed digest includes
+`votingKeyVersion`, `votingKeyActivatedHeight` and `ownerEnrolledHeight` from
+Core's `pqOwnerKeyEnrollmentHeight`. The owner's first enrollment must be at or
+before the signing block. Later owner rotations retain that first height.
+The signed digest includes
 the genesis, anchor, sentry, delegate version, P2MR leaf version, delegate
 root, activation height and vote.
 `voteSig` encodes the 7,963-byte funding-voter envelope. Its first two bytes identify format

@@ -25,6 +25,7 @@ import {
   registrationMessage,
   registrationMessageDigest,
 } from '../dist/management-codec.js';
+import { PQ_OWNER } from './fixture.mjs';
 import { ownerDigest } from '../dist/management.js';
 import { fromHex, hash256, hex } from '../dist/bytes.js';
 
@@ -177,6 +178,7 @@ test(
       operatorPublicKey: operator.publicKey,
       globalKeyVersion: 1,
       pqRecord: record,
+      pqOwnerRecord: PQ_OWNER,
       ownerKeyId: sentryKeyId(owner.publicKey),
       votingKeyId: '77'.repeat(20),
       service: '127.0.0.1:18367',
@@ -215,18 +217,43 @@ test(
     );
     const initialNode = {
       ...node,
+      pqOwnerRecord: undefined,
       pqRecord: undefined,
       globalKeyVersion: undefined,
     };
     const initial = buildSentryOperatorUpdate({
-      chain: activeChain,
+      chain,
       node: initialNode,
       inputs: funding,
       outputs,
       mode: 'initial',
       candidate: { ...record, activatedHeight: 0 },
     });
-    const initialContext = { ...context, node: initialNode };
+    const initialContext = {
+      ...context,
+      chain,
+      node: initialNode,
+      allowOperatorPreparation: true,
+    };
+    assert.throws(
+      () =>
+        reviewSentryManagementOperation(
+          { ...initial, chain: activeChain },
+          {
+            ...initialContext,
+            chain: activeChain,
+          }
+        ),
+      /Enroll a PQ owner/
+    );
+    assert.throws(
+      () =>
+        reviewSentryManagementOperation(revoke, {
+          ...context,
+          node: { ...node, pqOwnerRecord: undefined },
+        }),
+      /Enroll a PQ owner/
+    );
     const review = reviewSentryManagementOperation(initial, initialContext);
     assert.equal(
       review.authorizations[0].digest,
@@ -411,6 +438,15 @@ test(
         candidate,
       });
       const ctx = { ...context, node: current };
+      if (mode === 'rotate')
+        assert.throws(
+          () =>
+            reviewSentryManagementOperation(req, {
+              ...ctx,
+              node: { ...current, operatorRevoked: true },
+            }),
+          /active keys use rotation/
+        );
       const auth = reviewSentryManagementOperation(req, ctx).authorizations;
       assert.equal(
         auth[0].digest,

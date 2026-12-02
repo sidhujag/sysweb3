@@ -65,6 +65,8 @@ export interface SentryGovernanceVotingNode extends SentryGovernanceVoteNode {
   votingKeyId: string;
   votingKeyVersion?: number;
   votingKeyActivatedHeight?: number;
+  /** First confirmed owner enrollment, retained across owner rotations. */
+  ownerEnrolledHeight?: number;
   valid: true;
 }
 export interface SentryGovernanceVoteContext {
@@ -138,7 +140,11 @@ function node(
           'votingKeyId',
           'valid',
           ...(signingBlock
-            ? ['votingKeyVersion', 'votingKeyActivatedHeight']
+            ? [
+                'votingKeyVersion',
+                'votingKeyActivatedHeight',
+                'ownerEnrolledHeight',
+              ]
             : []),
         ]
       : ['proTxHash', 'collateralOutpoint'],
@@ -158,6 +164,13 @@ function node(
       32,
       'voting key activation height'
     );
+    const ownerEnrolledHeight = uint(
+      n.ownerEnrolledHeight,
+      32,
+      'owner enrollment height'
+    );
+    if (ownerEnrolledHeight > signingBlock.height)
+      fail('INVALID_NODE', 'PQ owner was not enrolled at the signing block');
     if (version === 0 || height > signingBlock.height)
       fail('INVALID_NODE', 'Voting key was not active at the signing block');
     return {
@@ -165,6 +178,7 @@ function node(
       votingKeyId: canonicalHash(n.votingKeyId, 'voting root'),
       votingKeyVersion: version,
       votingKeyActivatedHeight: height,
+      ownerEnrolledHeight,
       valid: true,
     };
   }

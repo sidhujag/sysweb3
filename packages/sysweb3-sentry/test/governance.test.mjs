@@ -358,6 +358,7 @@ test('PQ funding binds the registered voting leaf, anchor, key generation and pr
   );
   registered.votingKeyVersion = 4;
   registered.votingKeyActivatedHeight = 1700;
+  registered.ownerEnrolledHeight = 1650;
   const result = await signSentryGovernanceVote(
     r,
     c,
@@ -423,6 +424,20 @@ test('PQ funding binds the registered voting leaf, anchor, key generation and pr
   assert.equal(await verifySentryGovernanceVote(r, moved, result), false);
   moved.nodes[0].votingKeyActivatedHeight = moved.signingBlock.height + 1;
   assert.throws(() => reviewSentryGovernanceVote(r, moved));
+  const enrollment = copy(c);
+  enrollment.nodes[0].ownerEnrolledHeight = enrollment.signingBlock.height;
+  assert.equal(await verifySentryGovernanceVote(r, enrollment, result), true);
+  enrollment.nodes[0].ownerEnrolledHeight++;
+  assert.throws(
+    () => reviewSentryGovernanceVote(r, enrollment),
+    /not enrolled at the signing block/
+  );
+  assert.equal(await verifySentryGovernanceVote(r, enrollment, result), false);
+  delete enrollment.nodes[0].ownerEnrolledHeight;
+  assert.throws(
+    () => reviewSentryGovernanceVote(r, enrollment),
+    /owner enrollment height/
+  );
   const wrongRole = copy(c);
   wrongRole.nodes[0].votingKeyId = sentryP2MRRoot(
     c.chain.genesisHash,

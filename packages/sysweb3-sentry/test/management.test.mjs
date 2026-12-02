@@ -402,7 +402,7 @@ test(
       'slh-dsa-shake-128s',
       vector.secretKey
     );
-    const chain = { ...f.chain, era: 'pq-v4' };
+    const chain = f.chain;
     const candidate = {
       version: 1,
       profile: 1,
@@ -411,7 +411,7 @@ test(
       childKeyCommitmentHex: vector.childKeyCommitmentHex,
       activatedHeight: 0,
     };
-    const context = { ...f.context, chain };
+    const context = { ...f.context, chain, allowOperatorPreparation: true };
     const req = buildSentryOperatorUpdate({
       chain,
       node: f.node,
@@ -487,35 +487,51 @@ test(
       keyVersion: 2,
       publicKey: '89'.repeat(32),
     };
-    const rotatedRequest = buildSentryOperatorUpdate({
-      chain,
-      node: activeNode,
-      inputs,
-      outputs,
-      mode: 'rotate',
-      candidate: nextCandidate,
-    });
-    const rotateContext = { ...context, node: activeNode };
-    assert.deepEqual(
-      reviewSentryManagementOperation(
-        rotatedRequest,
-        rotateContext
-      ).authorizations.map((a) => a.id),
-      ['operator']
-    );
-    const rotated = await signSentryManagementOperation(
-      rotatedRequest,
-      rotateContext,
-      operator
-    );
-    assert.equal(rotated.complete, true);
+    const active = { ...chain, era: 'pq-v4' };
+    for (const mode of ['initial', 'rotate']) {
+      assert.throws(
+        () =>
+          buildSentryOperatorUpdate({
+            chain: active,
+            node: activeNode,
+            inputs,
+            outputs,
+            mode,
+            candidate: nextCandidate,
+          }),
+        /Enroll a PQ owner/
+      );
+      const prepared = buildSentryOperatorUpdate({
+        chain,
+        node: activeNode,
+        inputs,
+        outputs,
+        mode,
+        candidate: nextCandidate,
+      });
+      assert.throws(
+        () =>
+          reviewSentryManagementOperation(
+            { ...prepared, chain: active },
+            {
+              ...context,
+              chain: active,
+              node: activeNode,
+            }
+          ),
+        /Enroll a PQ owner/
+      );
+    }
     assert.throws(
       () =>
-        reviewSentryManagementOperation(rotatedRequest, {
-          ...rotateContext,
-          node: { ...activeNode, operatorRevoked: true },
+        buildSentryRevocation({
+          chain: active,
+          node: activeNode,
+          inputs,
+          outputs,
+          reason: 2,
         }),
-      /active keys use rotation/
+      /Enroll a PQ owner/
     );
   }
 );
@@ -542,54 +558,113 @@ test('owner enrollment preparation cannot change payout, voting or operator befo
     ),
     ['owner']
   );
-  const bad = buildSentryRegistrarUpdate({
-    chain: f.chain,
-    node: f.node,
-    inputs,
-    outputs,
-    ownerPreparation: true,
-    pqOwnerCommitment: ownerPublicKey,
-    payoutScript: '0014' + 'af'.repeat(20),
-  });
   assert.throws(
-    () => reviewSentryManagementOperation(bad, context),
-    /preparation fields/
+    () =>
+      buildSentryRegistrarUpdate({
+        chain: f.chain,
+        node: f.node,
+        inputs,
+        outputs,
+        ownerPreparation: true,
+        pqOwnerCommitment: ownerPublicKey,
+        payoutScript: '0014' + 'af'.repeat(20),
+      }),
+    /preserve the payout/
   );
 });
 
-test('owner preparation can install a missing delegate and preserves an enrolled one', async () => {
+test('preparation and first post-fork enrollment preserve existing funding authority, including revocation', async () => {
   const f = await fixture();
-  for (const current of [undefined, '00'.repeat(32), 'bb'.repeat(32)]) {
-    const node = { ...f.node, pqVotingCommitment: current };
-    const context = { ...f.context, node, allowOwnerPreparation: true };
-    const options = {
-      chain: f.chain,
-      node,
-      inputs,
-      outputs,
-      ownerPreparation: true,
-      pqOwnerCommitment: 'aa'.repeat(32),
-    };
-    const request = buildSentryRegistrarUpdate(options);
-    const review = reviewSentryManagementOperation(request, context);
-    assert.equal(review.fields.pqVotingCommitment, current ?? '00'.repeat(32));
-    for (const proposed of ['cc'.repeat(32), '00'.repeat(32)]) {
-      if (proposed === (current ?? '00'.repeat(32))) continue;
-      const changed = buildSentryRegistrarUpdate({
-        ...options,
-        pqVotingCommitment: proposed,
-      });
-      if (current && current !== '00'.repeat(32))
-        assert.throws(
-          () => reviewSentryManagementOperation(changed, context),
-          /preparation fields/
+  for (const era of ['legacy-v3', 'pq-v4']) {
+    const chain = { ...f.chain, era };
+    const ownerPreparation = era === 'legacy-v3';
+    for (const current of [undefined, '00'.repeat(32), 'bb'.repeat(32)]) {
+      const node = { ...f.node, pqVotingCommitment: current };
+      const context = {
+        ...f.context,
+        chain,
+        node,
+        allowOwnerPreparation: ownerPreparation,
+      };
+      const options = {
+        chain,
+        node,
+        inputs,
+        outputs,
+        ownerPreparation,
+        pqOwnerCommitment: 'aa'.repeat(32),
+      };
+      const request = buildSentryRegistrarUpdate(options);
+      const review = reviewSentryManagementOperation(request, context);
+      assert.equal(
+        review.fields.pqVotingCommitment,
+        current ?? '00'.repeat(32)
+      );
+      assert.equal(review.authorizations[0].scheme, 'secp256k1');
+      if (era === 'pq-v4' && current === undefined) {
+        const signed = await signSentryManagementOperation(
+          request,
+          context,
+          f.ownerKey
         );
-      else
         assert.equal(
-          reviewSentryManagementOperation(changed, context).fields
-            .pqVotingCommitment,
-          proposed
+          await verifySentryManagementOperation(
+            { ...request, transactionHex: signed.transactionHex },
+            context
+          ),
+          true
         );
+      }
+      assert.throws(
+        () =>
+          buildSentryRegistrarUpdate({
+            ...options,
+            pqOwnerCommitment: undefined,
+          }),
+        /install a PQ owner/
+      );
+      assert.throws(
+        () =>
+          reviewSentryManagementOperation(request, {
+            ...context,
+            node: { ...node, payoutScript: '0014' + 'fc'.repeat(20) },
+          }),
+        /preserve the payout/
+      );
+      assert.throws(
+        () =>
+          reviewSentryManagementOperation(request, {
+            ...context,
+            node: { ...node, votingKeyId: 'fe'.repeat(20) },
+          }),
+        /existing voter/
+      );
+      const delegate = 'cc'.repeat(32);
+      const firstVotingKey = buildSentryRegistrarUpdate({
+        ...options,
+        node: { ...node, pqVotingCommitment: undefined },
+        pqVotingCommitment: delegate,
+      });
+      if (current !== undefined) {
+        assert.throws(
+          () =>
+            buildSentryRegistrarUpdate({
+              ...options,
+              pqVotingCommitment: delegate,
+            }),
+          /existing voter/
+        );
+        assert.throws(
+          () => reviewSentryManagementOperation(firstVotingKey, context),
+          /existing voter/
+        );
+      } else {
+        assert.equal(
+          reviewSentryManagementOperation(firstVotingKey, context).fields
+            .pqVotingCommitment,
+          delegate
+        );
+      }
     }
   }
 });

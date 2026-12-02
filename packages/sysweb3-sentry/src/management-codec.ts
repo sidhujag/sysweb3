@@ -24,6 +24,7 @@ import {
   encodeTransaction,
   extractOpReturn,
   opReturn,
+  validateOwnerRecord,
   parseService,
   serviceFromBytes,
 } from './codec.js';
@@ -45,6 +46,7 @@ import type {
   BuildSentryRevocation,
   BuildSentryOperatorUpdate,
   SentryManagementRequest,
+  SentryManagementNode,
   SentryNetworkEncoding,
 } from './management-types.js';
 
@@ -634,6 +636,27 @@ export function buildSentryRegistration(
   );
 }
 
+export function validateRegistrarEnrollment(
+  p: RegistrarPayload,
+  node: SentryManagementNode,
+  chain: SentryChain,
+  ownerDraft: boolean
+): void {
+  if (p.version !== 3 || (chain.era === 'pq-v4' && node.pqOwnerRecord)) return;
+  if (
+    (!ownerDraft && !nonzero(p.pqOwnerCommitment)) ||
+    hex(p.votingKeyId) !== node.votingKeyId.toLowerCase() ||
+    hex(p.payoutScript) !== node.payoutScript.toLowerCase() ||
+    (node.pqVotingCommitment !== undefined &&
+      hex(p.pqVotingCommitment) !==
+        hex(fromHex(node.pqVotingCommitment, 'current PQ voting key', 32)))
+  )
+    fail(
+      'INVALID_OWNER_ENROLLMENT',
+      'Owner enrollment or preparation must preserve the payout and existing voter and install a PQ owner'
+    );
+}
+
 export function buildSentryRegistrarUpdate(
   o: BuildSentryRegistrarUpdate
 ): SentryManagementRequest {
@@ -653,76 +676,76 @@ export function buildSentryRegistrarUpdate(
       'UNSUPPORTED_OPERATION',
       'PQ operator rotation uses a separate global-key operation'
     );
-  return fund(
-    {
-      kind: 'updateRegistrar',
-      version: pq ? 3 : 2,
-      proTxHash: o.node.proTxHash,
-      inputsHash: new Uint8Array(32),
-      votingKeyId: fromHex(
-        o.votingKeyId ?? o.node.votingKeyId,
-        'voting key id',
-        20
-      ),
-      operatorPublicKey: pq
-        ? new Uint8Array()
-        : fromHex(
-            o.operatorPublicKey ?? o.node.operatorPublicKey,
-            'operator key',
-            48
-          ),
-      payoutScript: fromHex(o.payoutScript ?? o.node.payoutScript),
-      pqVotingCommitment: pq
+  validateOwnerRecord(o.node.pqOwnerRecord, false);
+  const payload: RegistrarPayload = {
+    kind: 'updateRegistrar',
+    version: pq ? 3 : 2,
+    proTxHash: o.node.proTxHash,
+    inputsHash: new Uint8Array(32),
+    votingKeyId: fromHex(
+      o.votingKeyId ?? o.node.votingKeyId,
+      'voting key id',
+      20
+    ),
+    operatorPublicKey: pq
+      ? new Uint8Array()
+      : fromHex(
+          o.operatorPublicKey ?? o.node.operatorPublicKey,
+          'operator key',
+          48
+        ),
+    payoutScript: fromHex(o.payoutScript ?? o.node.payoutScript),
+    pqVotingCommitment: pq
+      ? fromHex(
+          o.pqVotingCommitment ?? o.node.pqVotingCommitment ?? '00'.repeat(32),
+          'PQ voting key',
+          32
+        )
+      : new Uint8Array(),
+    pqOwnerCommitment: pq
+      ? fromHex(o.pqOwnerCommitment ?? '00'.repeat(32), 'PQ owner key', 32)
+      : new Uint8Array(),
+    ownerLeafVersion:
+      pq && o.node.pqOwnerRecord ? SENTRY_SLH_P2MR_LEAF_VERSION : 0,
+    pqOwnerOpening:
+      pq && o.node.pqOwnerRecord
+        ? fromHex(o.pqOwnerOpening ?? '00'.repeat(32), 'owner opening', 32)
+        : new Uint8Array(),
+    pqOwnerDerivationNonce:
+      pq && o.node.pqOwnerRecord
         ? fromHex(
-            o.pqVotingCommitment ??
-              o.node.pqVotingCommitment ??
-              '00'.repeat(32),
-            'PQ voting key',
+            o.pqOwnerDerivationNonce ?? '00'.repeat(32),
+            'owner successor nonce',
             32
-          )
+          ).reverse()
         : new Uint8Array(),
-      pqOwnerCommitment: pq
-        ? fromHex(o.pqOwnerCommitment ?? '00'.repeat(32), 'PQ owner key', 32)
-        : new Uint8Array(),
-      ownerLeafVersion:
-        pq && o.node.pqOwnerRecord ? SENTRY_SLH_P2MR_LEAF_VERSION : 0,
-      pqOwnerOpening:
-        pq && o.node.pqOwnerRecord
-          ? fromHex(o.pqOwnerOpening ?? '00'.repeat(32), 'owner opening', 32)
-          : new Uint8Array(),
-      pqOwnerDerivationNonce:
-        pq && o.node.pqOwnerRecord
-          ? fromHex(
-              o.pqOwnerDerivationNonce ?? '00'.repeat(32),
-              'owner successor nonce',
-              32
-            ).reverse()
-          : new Uint8Array(),
-      collateralRollover: o.collateralRollover
-        ? {
-            outputIndex: uint(
-              o.collateralRollover.outputIndex,
-              32,
-              'replacement output index'
-            ),
-            keyCommitment: fromHex(
-              o.collateralRollover.keyCommitment,
-              'replacement collateral commitment',
-              32
-            ).reverse(),
-          }
-        : undefined,
-      ownerKeyVersion: pq ? o.node.pqOwnerRecord?.keyVersion ?? 0 : 0,
-      primarySignature: new Uint8Array(
-        pq && o.node.pqOwnerRecord ? PQ_SIGNATURE_SIZE : 65
-      ),
-      ownerProof: new Uint8Array(),
-    },
+    collateralRollover: o.collateralRollover
+      ? {
+          outputIndex: uint(
+            o.collateralRollover.outputIndex,
+            32,
+            'replacement output index'
+          ),
+          keyCommitment: fromHex(
+            o.collateralRollover.keyCommitment,
+            'replacement collateral commitment',
+            32
+          ).reverse(),
+        }
+      : undefined,
+    ownerKeyVersion: pq ? o.node.pqOwnerRecord?.keyVersion ?? 0 : 0,
+    primarySignature: new Uint8Array(
+      pq && o.node.pqOwnerRecord ? PQ_SIGNATURE_SIZE : 65
+    ),
+    ownerProof: new Uint8Array(),
+  };
+  validateRegistrarEnrollment(
+    payload,
+    o.node,
     o.chain,
-    o.inputs,
-    o.outputs,
-    o.lockTime
+    !!o.node.pqOwnerRecord && !nonzero(payload.pqOwnerOpening)
   );
+  return fund(payload, o.chain, o.inputs, o.outputs, o.lockTime);
 }
 
 export function buildSentryOperatorUpdate(
@@ -730,6 +753,7 @@ export function buildSentryOperatorUpdate(
 ): SentryManagementRequest {
   if (o.mode !== 'initial' && o.mode !== 'rotate')
     fail('UNSUPPORTED_OPERATION', 'Unknown operator update mode');
+  validateOwnerRecord(o.node.pqOwnerRecord, o.chain.era === 'pq-v4');
   const pqOwner = !!o.node.pqOwnerRecord;
   return fund(
     {
@@ -772,6 +796,7 @@ export function buildSentryRevocation(
   o: BuildSentryRevocation
 ): SentryManagementRequest {
   const pq = o.chain.era === 'pq-v4';
+  validateOwnerRecord(o.node.pqOwnerRecord, pq);
   return fund(
     {
       kind: 'revoke',

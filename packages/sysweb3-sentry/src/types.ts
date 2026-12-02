@@ -24,6 +24,13 @@ export interface SentryNodeState {
   nevmAddress: string;
   globalKeyVersion?: number;
   pqRecord?: SentryPQRecord;
+  /** Current owner record from the confirmed parent state. */
+  pqOwnerRecord?: {
+    commitment: string;
+    derivationNonce?: string;
+    keyVersion: number;
+    activatedHeight: number;
+  };
   collateralOutpoint?: { txid: string; vout: number };
 }
 

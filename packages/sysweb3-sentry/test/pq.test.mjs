@@ -18,6 +18,7 @@ import {
   OLD_NEVM,
   PAYOUT,
   PRO_TX,
+  PQ_OWNER,
   previousTransaction,
   replacePayload,
 } from './fixture.mjs';
@@ -69,6 +70,7 @@ test(
       operatorPublicKey: key.publicKey,
       globalKeyVersion: 1,
       pqRecord,
+      pqOwnerRecord: PQ_OWNER,
       service: '127.0.0.1:18367',
       operatorPayoutScript: PAYOUT,
       nevmAddress: OLD_NEVM,
@@ -86,6 +88,21 @@ test(
       previousTransactions: [previous],
       maxFeeSatoshis: '10000',
     };
+    const unenrolled = { ...node, pqOwnerRecord: undefined };
+    assert.throws(
+      () => reviewSentryOperation(request, { ...context, node: unenrolled }),
+      /Enroll a PQ owner/
+    );
+    assert.throws(
+      () =>
+        buildSentryServiceUpdate({
+          chain,
+          node: unenrolled,
+          inputs: [],
+          outputs: [],
+        }),
+      /Enroll a PQ owner/
+    );
     const review = reviewSentryOperation(request, context);
     assert.equal(review.scheme, 'slh-dsa-shake-128s');
     assert.equal(
@@ -93,7 +110,17 @@ test(
         .payload.signature.length,
       7856
     );
-    const signed = await signSentryOperation(request, context, key);
+    const cacheEntry = { ...PQ_OWNER };
+    const signing = signSentryOperation(
+      request,
+      {
+        ...context,
+        node: { ...node, pqOwnerRecord: cacheEntry },
+      },
+      key
+    );
+    cacheEntry.keyVersion = 0;
+    const signed = await signing;
     const signedRequest = { ...request, transactionHex: signed.transactionHex };
     assert.equal(await verifySentryOperation(signedRequest, context), true);
     // Full registered state participates in Core's signature digest.

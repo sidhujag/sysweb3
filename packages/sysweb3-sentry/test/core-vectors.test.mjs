@@ -15,6 +15,7 @@ import {
   serializePQRecord,
   serviceAuthorizationDigest,
 } from '../dist/review.js';
+import { PQ_OWNER } from './fixture.mjs';
 import { fromHex, hash256, hex } from '../dist/bytes.js';
 
 const vectors = JSON.parse(
@@ -91,6 +92,7 @@ test(
       operatorPublicKey: key.publicKey,
       globalKeyVersion: 1,
       pqRecord: record,
+      pqOwnerRecord: PQ_OWNER,
     };
     const request = buildSentryServiceUpdate({
       chain,

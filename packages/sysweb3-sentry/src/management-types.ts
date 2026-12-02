@@ -28,12 +28,7 @@ export interface SentryManagementNode extends SentryNodeState {
   ownerKeyId: string;
   votingKeyId: string;
   payoutScript: string;
-  pqOwnerRecord?: {
-    commitment: string;
-    derivationNonce?: string;
-    keyVersion: number;
-    activatedHeight: number;
-  };
+  /** Omitted for a never-enrolled voter. Zero denotes a previously revoked voter. */
   pqVotingCommitment?: string;
   operatorRevoked?: boolean;
 }
