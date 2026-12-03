@@ -3060,9 +3060,9 @@ supports-preserve-symlinks-flag@^1.0.0:
   resolved "https://registry.yarnpkg.com/supports-preserve-symlinks-flag/-/supports-preserve-symlinks-flag-1.0.0.tgz#6eda4bd344a3c94aea376d4cc31bc77311039e09"
   integrity sha512-ot0WnXS9fgdkgIcePe6RHNk1WA8+muPa6cSjeR3V8K27q9BB1rTE3R1p7Hv0z1ZyAc8s6Vvv8DIyWf681MAt0w==
 
-"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#ca3ff40fe4d273ced008302b13f9d29ac3337b26":
+"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#fd0e623b887f1788058259f9faad6f1ba0f79b4d":
   version "2.0.0"
-  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#ca3ff40fe4d273ced008302b13f9d29ac3337b26"
+  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#fd0e623b887f1788058259f9faad6f1ba0f79b4d"
   dependencies:
     "@bitcoinerlab/secp256k1" "^1.2.0"
     axios "^1.18.1"
