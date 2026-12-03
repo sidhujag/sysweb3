@@ -13,6 +13,7 @@ import {
   sentryP2MRRoot,
   signP2MRPaymentDigest,
 } from '@sidhujag/sysweb3-sentry/p2mr';
+import { getSentryBoundRegistrationColdKeyCommitment } from '@sidhujag/sysweb3-sentry/registration';
 import { Psbt, Transaction } from 'bitcoinjs-lib';
 import { Buffer } from 'buffer';
 import { serializeWitness } from './utils/witness';
@@ -89,9 +90,6 @@ export async function signP2MRPaymentPsbt(
     throw new Error('Invalid P2MR payment PSBT');
 
   if (unsigned.version === 80) {
-    const { getSentryBoundRegistrationColdKeyCommitment } = await import(
-      '@sidhujag/sysweb3-sentry'
-    );
     const reusedCold = Buffer.from(
       '5220' + sentryP2MRRoot(genesisHash, 'collateral', publicKey),
       'hex'

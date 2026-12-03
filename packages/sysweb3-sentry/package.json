@@ -9,7 +9,8 @@
   "typesVersions": {
     "*": {
       "classical-public-key": ["dist/classical-public-key.d.ts"],
-      "p2mr": ["dist/p2mr.d.ts"]
+      "p2mr": ["dist/p2mr.d.ts"],
+      "registration": ["dist/registration.d.ts"]
     }
   },
   "exports": {
@@ -22,6 +23,11 @@
       "types": "./dist/classical-public-key.d.ts",
       "require": "./dist/classical-public-key.js",
       "import": "./dist/classical-public-key.js"
+    },
+    "./registration": {
+      "types": "./dist/registration.d.ts",
+      "require": "./dist/registration.js",
+      "import": "./dist/registration.js"
     },
     "./p2mr": {
       "types": "./dist/p2mr.d.ts",
