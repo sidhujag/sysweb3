@@ -13,7 +13,7 @@ import {
   sentryP2MRRoot,
   signP2MRPaymentDigest,
 } from '@sidhujag/sysweb3-sentry/p2mr';
-import { getSentryBoundRegistrationColdKeyCommitment } from '@sidhujag/sysweb3-sentry/registration';
+import { getSentryRegistrationColdKeyCommitment } from '@sidhujag/sysweb3-sentry/registration';
 import { Psbt, Transaction } from 'bitcoinjs-lib';
 import { Buffer } from 'buffer';
 import { serializeWitness } from './utils/witness';
@@ -98,7 +98,7 @@ export async function signP2MRPaymentPsbt(
       unsigned.outs.some((output) =>
         Buffer.from(output.script).equals(reusedCold)
       ) ||
-      getSentryBoundRegistrationColdKeyCommitment(unsigned.toHex()) ===
+      getSentryRegistrationColdKeyCommitment(unsigned.toHex(), genesisHash) ===
         sentryColdKeyCommitment(genesisHash, publicKey)
     )
       throw new Error(

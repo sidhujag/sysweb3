@@ -286,3 +286,58 @@ test('external registration compares the fee signer with the committed cold key 
   await signP2MRPaymentPsbt(separate, feeKey.backup, network, feeAccount.address);
   expect(separate.extractTransaction().ins[0]!.witness).toHaveLength(4);
 }, 120_000);
+
+test('the PAYMENT signer authenticates mode-2 output and keeps its own cold key separate', async () => {
+  const { buildSentryRegistration, sentryColdKeyCommitment, sentryP2MRRoot } =
+    await import('@sidhujag/sysweb3-sentry');
+  const { genesisHash } = paymentP2MRNetwork(network);
+  const payer = await generateP2MRPaymentBackup();
+  const separate = await generateP2MRPaymentBackup();
+  const { address } = await previewP2MRPaymentBackup(payer.backup, network);
+  const parent = new Transaction();
+  parent.addInput(Buffer.alloc(32, 0x42), 0);
+  parent.addOutput(
+    Buffer.from('5220' + paymentP2MRRoot(genesisHash, payer.publicKey), 'hex'),
+    120000n
+  );
+  const prepare = (cold: string) => {
+    const scriptHex = '5220' + sentryP2MRRoot(genesisHash, 'collateral', cold);
+    const request = buildSentryRegistration({
+      chain: { genesisHash, era: 'pq-v4' },
+      inputs: [{ txid: parent.getId(), vout: 0 }],
+      outputs: [{ scriptHex, valueSatoshis: '100000' }],
+      service: '0',
+      operatorRewardBasisPoints: 0,
+      collateralOutpoint: { txid: '00'.repeat(32), vout: 0 },
+      pqOwnerCommitment: '12'.repeat(32),
+      pqVotingCommitment: '35'.repeat(32),
+      payoutScript: '0014' + '21'.repeat(20),
+      fundingCollateralKeyCommitment: sentryColdKeyCommitment(
+        genesisHash,
+        cold
+      ),
+    });
+    const raw = Transaction.fromHex(request.transactionHex);
+    const psbt = new Psbt();
+    psbt.setVersion(raw.version);
+    psbt.addInput({
+      hash: parent.getHash(),
+      index: 0,
+      sequence: raw.ins[0]!.sequence,
+      nonWitnessUtxo: parent.toBuffer(),
+    });
+    raw.outs.forEach((out) => psbt.addOutput(out));
+    return psbt;
+  };
+  const reused = prepare(payer.publicKey);
+  const sign = jest.fn(async () => {
+    throw new Error('Unexpected signer');
+  });
+  await expect(
+    signP2MRPaymentPsbt(reused, payer.backup, network, address, sign)
+  ).rejects.toThrow('cannot reuse its funding payment key');
+  expect(sign).not.toHaveBeenCalled();
+  const valid = prepare(separate.publicKey);
+  await signP2MRPaymentPsbt(valid, payer.backup, network, address);
+  expect(valid.extractTransaction().ins[0]!.witness).toHaveLength(4);
+}, 120_000);
