@@ -14,6 +14,7 @@ import {
   verifySentryManagementOperation,
   sentryKeyId,
   sentryP2MRRoot,
+  sentryColdKeyCommitment,
   sentryCollateralRootFromCommitment,
   matchesSentryManagementIntent,
 } from '../dist/index.js';
@@ -801,6 +802,10 @@ test('funded P2MR registration requires the wallet-selected collateral script an
   const options = {
     chain,
     inputs,
+    fundingCollateralKeyCommitment: sentryColdKeyCommitment(
+      chain.genesisHash,
+      'a1'.repeat(32)
+    ),
     outputs: [{ valueSatoshis: '998000', scriptHex: target }],
     collateralOutpoint: { txid: '00'.repeat(32), vout: 0 },
     service: f.node.service,
@@ -844,7 +849,7 @@ test('funded P2MR registration requires the wallet-selected collateral script an
         buildSentryRegistration({ ...options, payoutScript: target }),
         ctx
       ),
-    /locally approved/
+    /must be separate/
   );
 });
 

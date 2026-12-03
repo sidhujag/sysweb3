@@ -268,7 +268,8 @@ export function reviewFunding(
     previousTransactions: string[];
     maxFeeSatoshis: string;
     node?: { collateralOutpoint?: { txid: string; vout: number } };
-  }
+  },
+  newCollateralScript?: string
 ): bigint {
   if (
     !Array.isArray(context.previousTransactions) ||
@@ -322,6 +323,8 @@ export function reviewFunding(
     seen.add(key);
     const prev = previous.get(input.txid)?.get(input.vout);
     if (!prev) fail('INVALID_FUNDING', 'Missing exact funding prevout');
+    if (prev.scriptHex === newCollateralScript)
+      fail('KEY_REUSE', 'Funded registration requires a fresh cold destination distinct from its funding inputs');
     checkP2MRActivation(prev.scriptHex, context, 'funding');
     usedPrevious.add(input.txid);
     totalIn += amount(prev.valueSatoshis, 'input amount');

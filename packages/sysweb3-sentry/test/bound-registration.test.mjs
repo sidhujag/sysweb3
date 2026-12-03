@@ -11,6 +11,8 @@ import {
   sentryCollateralRootFromCommitment,
   buildSentryRegistration,
   getSentryBoundRegistrationColdKeyCommitment,
+  getSentryRegistrationColdKeyCommitment,
+  validateSentryManagementRequest,
   decodeSentryTransaction,
   isSentryOwnerDraft,
   bindSentryOwnerDraft,
@@ -20,7 +22,11 @@ import {
   verifySentryManagementOperation,
   matchesSentryManagementIntent,
 } from '../dist/index.js';
-import { encodeTransaction } from '../dist/codec.js';
+import { encodeTransaction, opReturn } from '../dist/codec.js';
+import {
+  managementPayload,
+  managementPayloadBytes,
+} from '../dist/management-codec.js';
 import { GENESIS, PAYOUT, previousTransaction } from './fixture.mjs';
 
 const chain = { genesisHash: GENESIS, era: 'pq-v4' };
@@ -201,6 +207,165 @@ test('selected registration funding binds the named input and a separate committ
     /cold collateral/
   );
 });
+test('ordinary and selected funded collateral authenticate the Core mode-2 commitment and designated output', () => {
+  const commitment = Array.from({ length: 32 }, (_, i) =>
+    (i + 1).toString(16).padStart(2, '0')
+  ).join('');
+  const target =
+    '5220' + sentryCollateralRootFromCommitment(GENESIS, reverse(commitment));
+  const ordinary = {
+    ...base,
+    fundingCollateralKeyCommitment: commitment,
+    collateralOutpoint: { txid: '00'.repeat(32), vout: 0 },
+    pqOwnerCommitment: '16'.repeat(32),
+    outputs: [{ valueSatoshis: '998000', scriptHex: target }],
+  };
+  const request = buildSentryRegistration(ordinary);
+  const context = {
+    ...ctx,
+    approvedCollateralScript: target,
+    registration: { requiredCollateralSatoshis: '998000', collateralVout: 0 },
+  };
+  const { payload, outputIndex, tx } = managementPayload(
+    request.transactionHex,
+    'register'
+  );
+  const raw = managementPayloadBytes(payload);
+  assert.equal(Buffer.from(raw.subarray(0, 6)).toString('hex'), '030000000200');
+  assert.equal(
+    Buffer.from(raw.subarray(-33)).toString('hex'),
+    reverse(commitment) + '00'
+  );
+  assert.equal(
+    getSentryRegistrationColdKeyCommitment(request.transactionHex, GENESIS),
+    commitment
+  );
+  assert.equal(
+    reviewSentryManagementOperation(request, context).fields
+      .fundingCollateralKeyCommitment,
+    commitment
+  );
+  const { fundingCollateralKeyCommitment: ignored, ...wireOnly } = request;
+  assert.equal(
+    validateSentryManagementRequest(wireOnly).fundingCollateralKeyCommitment,
+    commitment
+  );
+  assert.throws(
+    () =>
+      getSentryRegistrationColdKeyCommitment(
+        request.transactionHex,
+        '41'.repeat(32)
+      ),
+    /committed cold/
+  );
+  assert.throws(
+    () =>
+      buildSentryRegistration({
+        ...ordinary,
+        fundingCollateralKeyCommitment: undefined,
+      }),
+    /cold commitment/
+  );
+  assert.throws(
+    () =>
+      buildSentryRegistration({
+        ...ordinary,
+        fundingCollateralKeyCommitment: reverse(commitment),
+      }),
+    /committed cold/
+  );
+  assert.throws(
+    () => buildSentryRegistration({ ...ordinary, payoutScript: target }),
+    /must be separate/
+  );
+  assert.throws(
+    () =>
+      buildSentryRegistration({
+        ...ordinary,
+        pqOwnerCommitment: target.slice(4),
+      }),
+    /must be separate/
+  );
+  const replace = (changed, outputs = tx.outputs) =>
+    Buffer.from(
+      encodeTransaction({
+        ...tx,
+        outputs: outputs.map((o, i) =>
+          i === outputIndex
+            ? {
+                ...o,
+                scriptHex: Buffer.from(
+                  opReturn(managementPayloadBytes(changed))
+                ).toString('hex'),
+              }
+            : o
+        ),
+      })
+    ).toString('hex');
+  assert.throws(
+    () =>
+      validateSentryManagementRequest({
+        ...request,
+        transactionHex: replace({
+          ...payload,
+          fundingCollateralKeyCommitment: undefined,
+        }),
+      }),
+    /funded registration mode/
+  );
+  assert.throws(
+    () =>
+      getSentryRegistrationColdKeyCommitment(
+        replace({
+          ...payload,
+          fundingCollateralKeyCommitment: new Uint8Array(32),
+        }),
+        GENESIS
+      ),
+    /cold commitment/
+  );
+  assert.throws(
+    () =>
+      getSentryRegistrationColdKeyCommitment(
+        replace({ ...payload, collateralTxid: '39'.repeat(32) }),
+        GENESIS
+      ),
+    /funded registration mode/
+  );
+  assert.throws(
+    () =>
+      getSentryRegistrationColdKeyCommitment(
+        replace({ ...payload, primarySignature: new Uint8Array(1) }),
+        GENESIS
+      ),
+    /registration keys/
+  );
+  const wrongOutputs = tx.outputs.map((o, i) =>
+    i === 0 ? { ...o, scriptHex: PAYOUT } : o
+  );
+  assert.throws(
+    () =>
+      getSentryRegistrationColdKeyCommitment(
+        replace(payload, wrongOutputs),
+        GENESIS
+      ),
+    /funded registration mode/
+  );
+  const old = previousTransaction(target);
+  const recycled = buildSentryRegistration({
+    ...ordinary,
+    inputs: [{ txid: decodeSentryTransaction(old).txid, vout: 0 }],
+  });
+  assert.throws(
+    () =>
+      reviewSentryManagementOperation(recycled, {
+        ...context,
+        previousTransactions: [old],
+      }),
+    /fresh cold/
+  );
+});
+
 test('verified Core bound key backup retains the bootstrap root and produces the cold spend witness', async () => {
   const {
     boundCollateralDescriptorFromBackup,
