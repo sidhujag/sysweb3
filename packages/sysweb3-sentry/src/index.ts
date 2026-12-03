@@ -28,6 +28,7 @@ export * from './management-types.js';
 export * from './governance.js';
 export {
   buildSentryRegistration,
+  getSentryBoundRegistrationColdKeyCommitment,
   buildSentryRegistrarUpdate,
   buildSentryRevocation,
   buildSentryOperatorUpdate,
