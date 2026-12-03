@@ -138,7 +138,7 @@ export function parseService(value: unknown): ServiceAddress {
 
 /** Core clears this current-state field after operator rotation. It is never a valid proposed service. */
 export function currentServiceText(value: unknown): string {
-  return value === '0.0.0.0:0' || value === '[::]:0'
+  return value === '::' || value === '0.0.0.0:0' || value === '[::]:0'
     ? value
     : parseService(value).text;
 }
@@ -423,8 +423,28 @@ function validateChain(chain: SentryChain): void {
     fail('UNSUPPORTED_ERA', 'Unsupported Sentry era');
 }
 
+export function validateOwnerRecord(
+  owner: SentryNodeState['pqOwnerRecord'],
+  required: boolean
+): void {
+  if (!owner) {
+    if (required)
+      fail('OWNER_REQUIRED', 'Enroll a PQ owner before performing this duty');
+    return;
+  }
+  if (
+    uint(owner.keyVersion, 32, 'owner key version') === 0 ||
+    !Number.isSafeInteger(owner.activatedHeight) ||
+    owner.activatedHeight < 0 ||
+    owner.activatedHeight > 0x7fffffff ||
+    !nonzero(fromHex(owner.commitment, 'owner P2MR root', 32))
+  )
+    fail('INVALID_OWNER', 'Invalid current owner key record');
+}
+
 export function validateNode(node: SentryNodeState, chain: SentryChain): void {
   validateChain(chain);
+  validateOwnerRecord(node.pqOwnerRecord, chain.era === 'pq-v4');
   hashBytes(node.proTxHash, 'proTxHash');
   currentServiceText(node.service);
   const payout = fromHex(node.operatorPayoutScript, 'operator payout script');

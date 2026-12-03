@@ -121,6 +121,15 @@ The service API supports current legacy update-service payload v3 and PQ PR
 #609 payload v4. Historical service payloads v1/v2 fail closed. Other management
 operations use the separate role-aware API below, never a service signature.
 
+The separate `./p2mr` export has local payment helpers:
+`generateP2MRPaymentBackup`, `decodeP2MRPaymentBackup`, `paymentP2MRRoot`, `paymentP2MRLeafHash`, and
+`signP2MRPaymentDigest`. The payment backup is network-independent, while the
+root commits the selected chain genesis. The digest signer is a low-level
+wallet primitive: its caller must compute the BIP341 script-path
+`SIGHASH_DEFAULT` digest using all verified prevouts and the approved payment.
+It must not expose this signing method to a dapp or sign a caller-provided
+digest without that transaction check.
+
 ## Role-aware management API
 
 Separate `SentryManagementRequest` keeps the public envelope shape above but
@@ -148,11 +157,52 @@ present. `signed` is a presence marker, not a substitute for verification.
 Wallet UI chooses local keys by role and must not offer an operator key as an
 owner/collateral key. Never forward the key object into a dapp message.
 
+An enrolled owner's `pqOwnerRecord.commitment` is the raw 32-byte root.
+`keyVersion` tracks rotations and `derivationNonce` uses Core RPC display
+order. The update provides `pqOwnerOpening`, `pqOwnerCommitment` (the
+successor), and `pqOwnerDerivationNonce`. An automatic successor must match
+the locally derived key for that nonce and the next owner version. Every incumbent PQ owner authorization in TX82 and TX86 carries the P2MR leaf version before the opening. The supported version is `0xc2`. Initial enrollment records a root without an opening. A zero
+nonce is an explicit transfer. The voting state stores `pqVotingCommitment`.
+Funding a new collateral output or rolling one over requires the caller's
+independent `approvedCollateralScript` in trusted wallet context. When inspection returns
+`requiresRegisteredCollateral`, resolve the node’s registered collateral outpoint
+independently and supply its raw transaction in `registeredCollateralTransactionHex`.
+The SDK can reuse the same raw transaction from the fee inputs. Review checks the
+transaction ID and output index before releasing an owner opening. A newly selected
+P2MR payout, P2MR funding input or P2MR change output requires the locally
+verified `allowOwnerPreparation` flag. Core reports this next-block status in
+`protx_capabilities` as `preparationActive`. An update may keep the identical registered payee.
+`readSentryCollateralOutput(raw, outpoint)` verifies the transaction ID and
+returns the selected output. For bounded transport, `stripSentryCollateralWitness(raw, outpoint)`
+performs the same check and returns the witness-stripped transaction with the same ID.
+
+An unsigned TX82 or TX86 draft for an enrolled owner can omit its opening.
+`isSentryOwnerDraft`, `inspectSentryOwnerDraft` and `reviewSentryOwnerDraft`
+handle that form. The owner slot identifies the registered root and leaves the
+digest empty until binding. A zero successor and zero nonce request automatic
+rotation. A nonzero successor and zero nonce request transfer to that exact
+address. Both require zero signature bytes and unsigned fee inputs.
+
+After approval the wallet calls `bindSentryOwnerDraft(request, context,
+{pqOwnerOpening, pqOwnerCommitment, pqOwnerDerivationNonce})` with the local
+key and its independently derived or explicitly approved successor. The result
+passes ordinary review and signing. `matchesSentryManagementIntent` permits
+only the requested owner fields and signatures to be filled. Verify signatures
+and signer identity with the wallet's active chain context before submission.
+
 The context additionally supplies trusted network address prefixes for the
 Core collateral signing message, a complete node owner/voting state, or the
 exact external collateral transaction and chain's required collateral value.
 Only trusted Core preparation capabilities may set `allowOwnerPreparation` or
 `allowOperatorPreparation`; these are not public request fields.
+
+After PQ activation, service updates, revocation and operator setup or rotation
+require the confirmed parent's `node.pqOwnerRecord`. A sentry with a legacy
+owner can authorize its first PQ owner with a registrar update. Preparation and
+this first enrollment preserve the registered payout and legacy voter. Supply
+`node.pqVotingCommitment` for every previously enrolled voter, including a
+32-byte zero commitment for a revoked voter. Omit the field for a never-enrolled
+voter, who may receive its first commitment in the owner update.
 
 PQ operator `candidate` includes the exact canonical child-tree commitment and
 must have activation height zero. The node's separate setup process generates
@@ -209,3 +259,25 @@ fresh registration context; the signature itself cannot provide those bindings.
 `GetHash` orders signal before outcome, unlike `GetSignatureHash`. Native Core
 golden vectors cover both orders, all three outcomes and both key encodings.
 They exercise signature verification, not live governance-object acceptance.
+
+## PQ governance funding votes
+
+Set the chain era to `pq-v4`. The wallet resolves the signing block and
+checks its hash and height against its own chain source. Each trusted node
+supplies the raw voting P2MR root as `votingKeyId`, the registered
+`votingKeyVersion`, `votingKeyActivatedHeight` and `ownerEnrolledHeight` from
+Core's `pqOwnerKeyEnrollmentHeight`. The owner's first enrollment must be at or
+before the signing block. Later owner rotations retain that first height.
+The signed digest includes
+the genesis, anchor, sentry, delegate version, P2MR leaf version, delegate
+root, activation height and vote.
+`voteSig` encodes the 7,963-byte funding-voter envelope. Its first two bytes identify format
+1 and funding-voter authority 1. The P2MR leaf version precedes the public
+key. A legacy response uses a 65-byte compact signature.
+
+
+### Registering previously funded PQ collateral
+
+The cold custodian generates a bound collateral address in Core and supplies the public cold key commitment and bootstrap owner root. The bootstrap wallet reviews the confirmed output, signs the exact registration transaction and installs a fresh live owner key. It keeps its owner master for later management. Registration leaves the collateral unspent. Only the cold wallet can spend it. The SDK exposes `boundCollateralDescriptorFromBackup` and `signBoundCollateralSpendDigest` for a custodian implementing the cold spending path. Pali uses its owner master and ordinary P2MR payment account for registration approvals and fees.
+
+For every internally funded P2MR registration, pass the new destination’s `fundingCollateralKeyCommitment` to `buildSentryRegistration`. Core mode 2 carries the commitment in the transaction and the SDK checks it against the designated collateral output and chain genesis. Include `fundingOutpoint` to select a specific PAYMENT coin. Omit it for ordinary coin selection. Cold commitments use Core RPC display order. Owner roots use raw 32-byte witness-program order.

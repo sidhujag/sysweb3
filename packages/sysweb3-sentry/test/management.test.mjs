@@ -12,6 +12,9 @@ import {
   signSentryManagementOperation,
   verifySentryManagementOperation,
   sentryKeyId,
+  sentryP2MRRoot,
+  sentryColdKeyCommitment,
+  sentryCollateralRootFromCommitment,
   matchesSentryManagementIntent,
 } from '../dist/index.js';
 import { encodeTransaction } from '../dist/codec.js';
@@ -19,7 +22,7 @@ import {
   managementPayload,
   managementPayloadBytes,
 } from '../dist/management-codec.js';
-import { hex } from '../dist/bytes.js';
+import { displayHash, hash256, hex } from '../dist/bytes.js';
 import {
   GENESIS,
   PRO_TX,
@@ -96,6 +99,7 @@ async function fixture() {
     network,
     node,
     previousTransactions: [funding],
+    registeredCollateralTransactionHex: collateral,
     maxFeeSatoshis: '10000',
     registration: {
       collateralTransactionHex: collateral,
@@ -152,6 +156,45 @@ test('legacy existing-collateral registration binds message to actual payload an
     true
   );
   assert.equal(matchesSentryManagementIntent(req, candidate), true);
+  const historical = decodeSentryTransaction(f.collateral);
+  const raw = encodeTransaction({
+    ...historical,
+    outputs: [
+      ...Array(256).fill({ valueSatoshis: '1', scriptHex: PAYOUT }),
+      historical.outputs[0],
+    ],
+  });
+  const batchOutpoint = { txid: displayHash(hash256(raw)), vout: 256 };
+  const batchRegistration = buildSentryRegistration({
+    chain: f.chain,
+    inputs,
+    outputs,
+    collateralOutpoint: batchOutpoint,
+    service: f.node.service,
+    ownerKeyId: f.node.ownerKeyId,
+    votingKeyId: f.node.votingKeyId,
+    operatorPublicKey: f.operatorKey.publicKey,
+    payoutScript: PAYOUT,
+    operatorRewardBasisPoints: 250,
+  });
+  const batchContext = {
+    ...f.context,
+    registration: {
+      ...f.context.registration,
+      collateralVout: 256,
+      collateralTransactionHex: hex(raw),
+    },
+  };
+  assert.equal(
+    (
+      await signSentryManagementOperation(
+        batchRegistration,
+        batchContext,
+        f.collateralKey
+      )
+    ).complete,
+    true
+  );
   assert.throws(
     () =>
       reviewSentryManagementOperation(req, {
@@ -207,6 +250,85 @@ test('legacy registrar owner authorizes operator/voting/payout changes; operator
   );
 });
 
+test('registration and registrar payouts require an active P2MR preparation phase', async () => {
+  const f = await fixture();
+  const p2mrPayout = '5220' + '91'.repeat(32);
+  for (const [build, key] of [
+    [
+      (payoutScript) =>
+        buildSentryRegistration({
+          chain: f.chain,
+          inputs,
+          outputs,
+          collateralOutpoint: f.node.collateralOutpoint,
+          service: f.node.service,
+          ownerKeyId: f.node.ownerKeyId,
+          votingKeyId: f.node.votingKeyId,
+          operatorPublicKey: f.operatorKey.publicKey,
+          operatorRewardBasisPoints: 0,
+          payoutScript,
+        }),
+      f.collateralKey,
+    ],
+    [
+      (payoutScript) =>
+        buildSentryRegistrarUpdate({
+          chain: f.chain,
+          node: f.node,
+          inputs,
+          outputs,
+          payoutScript,
+        }),
+      f.ownerKey,
+    ],
+  ]) {
+    const request = build(p2mrPayout);
+    const withRegisteredPayout = {
+      ...f.context,
+      node: { ...f.context.node, payoutScript: p2mrPayout },
+      allowOwnerPreparation: false,
+    };
+    if (request.operation === 'updateRegistrar') {
+      assert.equal(
+        reviewSentryManagementOperation(request, withRegisteredPayout)
+          .authorizations.length,
+        1
+      );
+    } else {
+      assert.throws(
+        () => reviewSentryManagementOperation(request, withRegisteredPayout),
+        { code: 'P2MR_PAYOUT_INACTIVE' }
+      );
+    }
+    assert.throws(() => reviewSentryManagementOperation(request, f.context), {
+      code: 'P2MR_PAYOUT_INACTIVE',
+    });
+    await assert.rejects(
+      signSentryManagementOperation(
+        request,
+        { ...f.context, allowOwnerPreparation: false },
+        key
+      ),
+      { code: 'P2MR_PAYOUT_INACTIVE' }
+    );
+    assert.equal(
+      reviewSentryManagementOperation(build(PAYOUT), f.context).authorizations
+        .length,
+      1
+    );
+    assert.equal(
+      (
+        await signSentryManagementOperation(
+          request,
+          { ...f.context, allowOwnerPreparation: true },
+          key
+        )
+      ).complete,
+      true
+    );
+  }
+});
+
 test('legacy revocation requires operator authority and constrains revocation reason', async () => {
   const f = await fixture();
   const req = buildSentryRevocation({
@@ -251,7 +373,7 @@ test('legacy revocation requires operator authority and constrains revocation re
 });
 
 test(
-  'PQ registrar is current-owner plus new-owner proof; PQ revocation uses registered operator record',
+  'PQ registrar verifies the active owner and signs a successor root; PQ revocation uses registered operator record',
   { timeout: 120_000 },
   async () => {
     const f = await fixture();
@@ -281,11 +403,11 @@ test(
       globalKeyVersion: 1,
       pqRecord,
       pqOwnerRecord: {
-        publicKey: owner.publicKey,
+        commitment: sentryP2MRRoot(chain.genesisHash, 'owner', owner.publicKey),
         keyVersion: 1,
         activatedHeight: 100,
       },
-      pqVotingPublicKey: '67'.repeat(32),
+      pqVotingCommitment: '67'.repeat(32),
     };
     const context = { ...f.context, chain, node };
     const req = buildSentryRegistrarUpdate({
@@ -293,31 +415,33 @@ test(
       node,
       inputs,
       outputs,
-      pqOwnerPublicKey: owner.publicKey,
-      pqVotingPublicKey: '78'.repeat(32),
+      pqOwnerOpening: owner.publicKey,
+      pqOwnerCommitment: 'aa'.repeat(32),
+      pqVotingCommitment: '78'.repeat(32),
     });
     const review = reviewSentryManagementOperation(req, context);
     assert.deepEqual(
       review.authorizations.map((a) => a.id),
-      ['owner', 'newOwner']
+      ['owner']
     );
-    assert.notEqual(
-      review.authorizations[0].context,
-      review.authorizations[1].context
-    );
-    const first = await signSentryManagementOperation(
-      req,
-      context,
-      owner,
-      'newOwner'
-    );
-    assert.equal(first.complete, false);
-    const next = { ...req, transactionHex: first.transactionHex };
-    const last = await signSentryManagementOperation(
-      next,
-      context,
-      owner,
-      'owner'
+    const last = await signSentryManagementOperation(req, context, owner);
+    assert.throws(
+      () =>
+        reviewSentryManagementOperation(req, {
+          ...context,
+          node: {
+            ...node,
+            pqOwnerRecord: {
+              ...node.pqOwnerRecord,
+              commitment: sentryP2MRRoot(
+                chain.genesisHash,
+                'voting',
+                owner.publicKey
+              ),
+            },
+          },
+        }),
+      /does not match/
     );
     assert.equal(last.complete, true);
     assert.equal(
@@ -372,9 +496,9 @@ test('key roles and algorithm imports are not interchangeable', async () => {
     importSentryAuthorityKey(
       'collateral',
       'slh-dsa-shake-128s',
-      '00'.repeat(64)
+      '00'.repeat(63)
     ),
-    /role/
+    /64 bytes/
   );
   await assert.rejects(
     importSentryAuthorityKey('operator', 'secp256k1', privateKey(1)),
@@ -398,7 +522,7 @@ test(
       'slh-dsa-shake-128s',
       vector.secretKey
     );
-    const chain = { ...f.chain, era: 'pq-v4' };
+    const chain = f.chain;
     const candidate = {
       version: 1,
       profile: 1,
@@ -407,7 +531,7 @@ test(
       childKeyCommitmentHex: vector.childKeyCommitmentHex,
       activatedHeight: 0,
     };
-    const context = { ...f.context, chain };
+    const context = { ...f.context, chain, allowOperatorPreparation: true };
     const req = buildSentryOperatorUpdate({
       chain,
       node: f.node,
@@ -483,35 +607,51 @@ test(
       keyVersion: 2,
       publicKey: '89'.repeat(32),
     };
-    const rotatedRequest = buildSentryOperatorUpdate({
-      chain,
-      node: activeNode,
-      inputs,
-      outputs,
-      mode: 'rotate',
-      candidate: nextCandidate,
-    });
-    const rotateContext = { ...context, node: activeNode };
-    assert.deepEqual(
-      reviewSentryManagementOperation(
-        rotatedRequest,
-        rotateContext
-      ).authorizations.map((a) => a.id),
-      ['operator']
-    );
-    const rotated = await signSentryManagementOperation(
-      rotatedRequest,
-      rotateContext,
-      operator
-    );
-    assert.equal(rotated.complete, true);
+    const active = { ...chain, era: 'pq-v4' };
+    for (const mode of ['initial', 'rotate']) {
+      assert.throws(
+        () =>
+          buildSentryOperatorUpdate({
+            chain: active,
+            node: activeNode,
+            inputs,
+            outputs,
+            mode,
+            candidate: nextCandidate,
+          }),
+        /Enroll a PQ owner/
+      );
+      const prepared = buildSentryOperatorUpdate({
+        chain,
+        node: activeNode,
+        inputs,
+        outputs,
+        mode,
+        candidate: nextCandidate,
+      });
+      assert.throws(
+        () =>
+          reviewSentryManagementOperation(
+            { ...prepared, chain: active },
+            {
+              ...context,
+              chain: active,
+              node: activeNode,
+            }
+          ),
+        /Enroll a PQ owner/
+      );
+    }
     assert.throws(
       () =>
-        reviewSentryManagementOperation(rotatedRequest, {
-          ...rotateContext,
-          node: { ...activeNode, operatorRevoked: true },
+        buildSentryRevocation({
+          chain: active,
+          node: activeNode,
+          inputs,
+          outputs,
+          reason: 2,
         }),
-      /active keys use rotation/
+      /Enroll a PQ owner/
     );
   }
 );
@@ -525,7 +665,7 @@ test('owner enrollment preparation cannot change payout, voting or operator befo
     inputs,
     outputs,
     ownerPreparation: true,
-    pqOwnerPublicKey: ownerPublicKey,
+    pqOwnerCommitment: ownerPublicKey,
   });
   assert.throws(
     () => reviewSentryManagementOperation(request, f.context),
@@ -536,52 +676,266 @@ test('owner enrollment preparation cannot change payout, voting or operator befo
     reviewSentryManagementOperation(request, context).authorizations.map(
       (a) => a.id
     ),
-    ['owner', 'newOwner']
+    ['owner']
   );
-  const bad = buildSentryRegistrarUpdate({
-    chain: f.chain,
-    node: f.node,
-    inputs,
-    outputs,
-    ownerPreparation: true,
-    pqOwnerPublicKey: ownerPublicKey,
-    payoutScript: '0014' + 'af'.repeat(20),
-  });
   assert.throws(
-    () => reviewSentryManagementOperation(bad, context),
-    /preparation fields/
+    () =>
+      buildSentryRegistrarUpdate({
+        chain: f.chain,
+        node: f.node,
+        inputs,
+        outputs,
+        ownerPreparation: true,
+        pqOwnerCommitment: ownerPublicKey,
+        payoutScript: '0014' + 'af'.repeat(20),
+      }),
+    /preserve the payout/
   );
 });
 
-test('owner preparation preserves absent, zero and enrolled PQ voting keys exactly', async () => {
+test('preparation and first post-fork enrollment preserve existing funding authority, including revocation', async () => {
   const f = await fixture();
-  for (const current of [undefined, '00'.repeat(32), 'bb'.repeat(32)]) {
-    const node = { ...f.node, pqVotingPublicKey: current };
-    const context = { ...f.context, node, allowOwnerPreparation: true };
-    const options = {
-      chain: f.chain,
-      node,
-      inputs,
-      outputs,
-      ownerPreparation: true,
-      pqOwnerPublicKey: 'aa'.repeat(32),
-    };
-    const request = buildSentryRegistrarUpdate(options);
-    const review = reviewSentryManagementOperation(request, context);
-    assert.equal(review.fields.pqVotingPublicKey, current ?? '00'.repeat(32));
-    for (const proposed of ['cc'.repeat(32), '00'.repeat(32)]) {
-      if (proposed === (current ?? '00'.repeat(32))) continue;
-      assert.throws(
-        () =>
-          reviewSentryManagementOperation(
-            buildSentryRegistrarUpdate({
-              ...options,
-              pqVotingPublicKey: proposed,
-            }),
+  for (const era of ['legacy-v3', 'pq-v4']) {
+    const chain = { ...f.chain, era };
+    const ownerPreparation = era === 'legacy-v3';
+    for (const current of [undefined, '00'.repeat(32), 'bb'.repeat(32)]) {
+      const node = { ...f.node, pqVotingCommitment: current };
+      const context = {
+        ...f.context,
+        chain,
+        node,
+        allowOwnerPreparation: ownerPreparation,
+      };
+      const options = {
+        chain,
+        node,
+        inputs,
+        outputs,
+        ownerPreparation,
+        pqOwnerCommitment: 'aa'.repeat(32),
+      };
+      const request = buildSentryRegistrarUpdate(options);
+      const review = reviewSentryManagementOperation(request, context);
+      assert.equal(
+        review.fields.pqVotingCommitment,
+        current ?? '00'.repeat(32)
+      );
+      assert.equal(review.authorizations[0].scheme, 'secp256k1');
+      if (era === 'pq-v4' && current === undefined) {
+        const signed = await signSentryManagementOperation(
+          request,
+          context,
+          f.ownerKey
+        );
+        assert.equal(
+          await verifySentryManagementOperation(
+            { ...request, transactionHex: signed.transactionHex },
             context
           ),
-        /preparation fields/
+          true
+        );
+      }
+      assert.throws(
+        () =>
+          buildSentryRegistrarUpdate({
+            ...options,
+            pqOwnerCommitment: undefined,
+          }),
+        /install a PQ owner/
       );
+      assert.throws(
+        () =>
+          reviewSentryManagementOperation(request, {
+            ...context,
+            node: { ...node, payoutScript: '0014' + 'fc'.repeat(20) },
+          }),
+        /preserve the payout/
+      );
+      assert.throws(
+        () =>
+          reviewSentryManagementOperation(request, {
+            ...context,
+            node: { ...node, votingKeyId: 'fe'.repeat(20) },
+          }),
+        /existing voter/
+      );
+      const delegate = 'cc'.repeat(32);
+      const firstVotingKey = buildSentryRegistrarUpdate({
+        ...options,
+        node: { ...node, pqVotingCommitment: undefined },
+        pqVotingCommitment: delegate,
+      });
+      if (current !== undefined) {
+        assert.throws(
+          () =>
+            buildSentryRegistrarUpdate({
+              ...options,
+              pqVotingCommitment: delegate,
+            }),
+          /existing voter/
+        );
+        assert.throws(
+          () => reviewSentryManagementOperation(firstVotingKey, context),
+          /existing voter/
+        );
+      } else {
+        assert.equal(
+          reviewSentryManagementOperation(firstVotingKey, context).fields
+            .pqVotingCommitment,
+          delegate
+        );
+      }
     }
   }
+});
+
+test('funded P2MR registration requires the wallet-selected collateral script and a separate payout', async () => {
+  const f = await fixture();
+  const chain = { ...f.chain, era: 'pq-v4' };
+  const target =
+    '5220' + sentryP2MRRoot(chain.genesisHash, 'collateral', 'a1'.repeat(32));
+  const options = {
+    chain,
+    inputs,
+    fundingCollateralKeyCommitment: sentryColdKeyCommitment(
+      chain.genesisHash,
+      'a1'.repeat(32)
+    ),
+    outputs: [{ valueSatoshis: '998000', scriptHex: target }],
+    collateralOutpoint: { txid: '00'.repeat(32), vout: 0 },
+    service: f.node.service,
+    pqOwnerCommitment: '11'.repeat(32),
+    pqVotingCommitment: '22'.repeat(32),
+    operatorRewardBasisPoints: 0,
+    payoutScript: PAYOUT,
+  };
+  const request = buildSentryRegistration(options);
+  const ctx = {
+    ...f.context,
+    chain,
+    allowOwnerPreparation: true,
+    approvedCollateralScript: target,
+    registration: { collateralVout: 0, requiredCollateralSatoshis: '998000' },
+  };
+  assert.equal(
+    reviewSentryManagementOperation(request, ctx).authorizations.length,
+    0
+  );
+  assert.equal(await verifySentryManagementOperation(request, ctx), true);
+  assert.throws(
+    () =>
+      reviewSentryManagementOperation(request, {
+        ...ctx,
+        allowOwnerPreparation: false,
+      }),
+    { code: 'P2MR_FUNDING_INACTIVE' }
+  );
+  assert.throws(
+    () =>
+      reviewSentryManagementOperation(request, {
+        ...ctx,
+        approvedCollateralScript: undefined,
+      }),
+    /locally approved/
+  );
+  assert.throws(
+    () =>
+      reviewSentryManagementOperation(
+        buildSentryRegistration({ ...options, payoutScript: target }),
+        ctx
+      ),
+    /must be separate/
+  );
+});
+
+test('rollover binds the registered outpoint, exact collateral amount and approved new P2MR address', async () => {
+  const f = await fixture();
+  const commitmentRPC = '00010203' + '77'.repeat(28);
+  const commitmentRaw = Buffer.from(commitmentRPC, 'hex')
+    .reverse()
+    .toString('hex');
+  const target =
+    '5220' +
+    sentryCollateralRootFromCommitment(f.chain.genesisHash, commitmentRaw);
+  const amount = f.context.registration.requiredCollateralSatoshis;
+  const options = {
+    chain: f.chain,
+    ownerPreparation: true,
+    node: f.node,
+    inputs: [...inputs, f.node.collateralOutpoint],
+    outputs: [...outputs, { valueSatoshis: amount, scriptHex: target }],
+    pqOwnerCommitment: '99'.repeat(32),
+    collateralRollover: { outputIndex: 1, keyCommitment: commitmentRPC },
+  };
+  const req = buildSentryRegistrarUpdate(options);
+  const ctx = {
+    ...f.context,
+    previousTransactions: [funding, f.collateral],
+    allowOwnerPreparation: true,
+    approvedCollateralScript: target,
+  };
+  assert.equal(
+    reviewSentryManagementOperation(req, ctx).fields.collateralSatoshis,
+    amount
+  );
+  assert.equal(
+    (await signSentryManagementOperation(req, ctx, f.ownerKey)).complete,
+    true
+  );
+  assert.throws(
+    () =>
+      reviewSentryManagementOperation(req, {
+        ...ctx,
+        approvedCollateralScript: PAYOUT,
+      }),
+    /approved replacement/
+  );
+  assert.throws(
+    () =>
+      reviewSentryManagementOperation(
+        buildSentryRegistrarUpdate({
+          ...options,
+          outputs: [
+            ...outputs,
+            {
+              valueSatoshis: (BigInt(amount) - 1n).toString(),
+              scriptHex: target,
+            },
+          ],
+        }),
+        ctx
+      ),
+    /entire registered collateral/
+  );
+  const historical = decodeSentryTransaction(f.collateral);
+  const raw = encodeTransaction({
+    ...historical,
+    outputs: [
+      ...Array(256).fill({ valueSatoshis: '1', scriptHex: PAYOUT }),
+      historical.outputs[0],
+    ],
+  });
+  const outpoint = { txid: displayHash(hash256(raw)), vout: 256 };
+  const node = { ...f.node, collateralOutpoint: outpoint };
+  const batchRollover = buildSentryRegistrarUpdate({
+    ...options,
+    node,
+    inputs: [...inputs, outpoint],
+  });
+  const historyContext = {
+    ...ctx,
+    node,
+    previousTransactions: [funding, hex(raw)],
+    registeredCollateralTransactionHex: undefined,
+  };
+  assert.equal(
+    (
+      await signSentryManagementOperation(
+        batchRollover,
+        historyContext,
+        f.ownerKey
+      )
+    ).complete,
+    true
+  );
 });

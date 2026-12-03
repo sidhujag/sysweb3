@@ -1,0 +1,406 @@
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256, sha512 } from '@noble/hashes/sha2.js';
+import { bech32m } from '@scure/base';
+
+import {
+  concat,
+  equal,
+  fail,
+  fromHex,
+  hashBytes,
+  hash256,
+  hex,
+  integerBytes,
+  nonzero,
+  uint,
+  vector,
+} from './bytes.js';
+import type { SentryAuthorityKey } from './management-types.js';
+
+export type SentryP2MRRole = 'collateral' | 'owner' | 'voting' | 'payment';
+export const SENTRY_SLH_P2MR_LEAF_VERSION = 0xc2;
+export const PQ_FUNDING_LEAF_OFFSET = 2 + 4 + 32 + 32 + 4;
+export const PQ_FUNDING_VOTE_BYTES = PQ_FUNDING_LEAF_OFFSET + 1 + 32 + 7856;
+
+export function checkSentryP2MRLeafVersion(version: number): number {
+  if (version !== SENTRY_SLH_P2MR_LEAF_VERSION)
+    fail(
+      'UNSUPPORTED_LEAF_VERSION',
+      'Unknown sentry P2MR authorization leaf version'
+    );
+  return version;
+}
+
+export async function verifyP2MRLeafSignature(
+  leafVersion: number,
+  publicKey: Uint8Array,
+  digest: Uint8Array,
+  signature: Uint8Array,
+  context: Uint8Array
+): Promise<boolean> {
+  if (leafVersion !== SENTRY_SLH_P2MR_LEAF_VERSION) return false;
+  const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
+  return slh_dsa_shake_128s.verify(signature, digest, publicKey, { context });
+}
+
+const rolePolicy = {
+  collateral: { tag: 'CollateralKey', prefix: [] },
+  owner: { tag: 'OwnerKey', prefix: [0x51] },
+  voting: { tag: 'VotingKey', prefix: [0x52] },
+  payment: { tag: 'PaymentKey', prefix: [0x53] },
+} as const;
+const text = new TextEncoder();
+
+function taggedHash(tag: string, ...fields: Uint8Array[]): Uint8Array {
+  const tagHash = sha256(text.encode(tag));
+  return sha256(concat(tagHash, tagHash, ...fields));
+}
+const sibling = taggedHash('TapLeaf', Uint8Array.of(0xc0, 1, 0x6a));
+
+/** Core compares the raw 32 program bytes. genesisHash uses RPC display order. */
+export function sentryP2MRRoot(
+  genesisHash: string,
+  role: SentryP2MRRole,
+  publicKey: string,
+  leafVersion: number = SENTRY_SLH_P2MR_LEAF_VERSION
+): string {
+  if (!Object.prototype.hasOwnProperty.call(rolePolicy, role))
+    fail('INVALID_ROLE', 'Unknown P2MR authority role');
+  const genesis = hashBytes(genesisHash, 'genesis hash');
+  const key = fromHex(publicKey, 'SLH public key', 32);
+  if (!nonzero(key)) fail('INVALID_KEY', 'SLH public key cannot be zero');
+  const policy = rolePolicy[role];
+  const commitment = taggedHash(
+    'Syscoin/P2MR/SLH128s/' + policy.tag + '/v1',
+    genesis,
+    key
+  );
+  return authorityRoot(genesis, role, commitment, leafVersion);
+}
+
+/** Ordinary payment keys use a separate leaf and key commitment from Sentry keys. */
+export function paymentP2MRRoot(genesisHash: string, publicKey: string): string {
+  return sentryP2MRRoot(genesisHash, 'payment', publicKey);
+}
+
+function paymentSpendLeaf(genesisHash: string, publicKey: string): Uint8Array {
+  const genesis = hashBytes(genesisHash, 'genesis hash');
+  const key = fromHex(publicKey, 'SLH public key', 32);
+  if (!nonzero(key)) fail('INVALID_KEY', 'SLH public key cannot be zero');
+  const commitment = taggedHash(
+    'Syscoin/P2MR/SLH128s/PaymentKey/v1',
+    genesis,
+    key
+  );
+  return concat(Uint8Array.of(0x53), vector(genesis), vector(commitment), Uint8Array.of(0xac));
+}
+
+export function paymentP2MRLeafHash(genesisHash: string, publicKey: string): string {
+  const script = paymentSpendLeaf(genesisHash, publicKey);
+  return hex(taggedHash('TapLeaf', Uint8Array.of(SENTRY_SLH_P2MR_LEAF_VERSION), vector(script)));
+}
+
+/** Create an independent Core-compatible payment key with a secure OS RNG. */
+export async function generateP2MRPaymentBackup(): Promise<{
+  backup: string;
+  publicKey: string;
+}> {
+  if (!globalThis.crypto?.getRandomValues)
+    fail('UNAVAILABLE_RNG', 'Secure random number generator is unavailable');
+  const seed = new Uint8Array(48);
+  globalThis.crypto.getRandomValues(seed);
+  try {
+    const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
+    const key = slh_dsa_shake_128s.keygen(seed);
+    try {
+      const payload = concat(
+        Uint8Array.of(0x53, 0x50, 0x51, 0x4b, 1, 1, 8),
+        key.publicKey,
+        key.secretKey
+      );
+      try {
+        const backup = 'syspqkey1:' + hex(concat(payload, hash256(payload).subarray(0, 4)));
+        return { backup, publicKey: hex(key.publicKey) };
+      } finally {
+        payload.fill(0);
+      }
+    } finally {
+      key.secretKey.fill(0);
+    }
+  } finally {
+    seed.fill(0);
+  }
+}
+
+/** Core's fixed payment backup. This record has no network field. */
+export async function decodeP2MRPaymentBackup(encoded: string): Promise<{
+  publicKey: string;
+  secretKey: string;
+}> {
+  const prefix = 'syspqkey1:';
+  if (typeof encoded !== 'string' || !encoded.startsWith(prefix))
+    fail('INVALID_BACKUP', 'Expected a Core P2MR payment backup');
+  const record = fromHex(encoded.slice(prefix.length), 'Core payment backup', 107);
+  const secret = record.slice(39, 103);
+  const seed = secret.slice(0, 48);
+  try {
+    if (
+      hex(record.subarray(0, 7)) !== '5350514b010108' ||
+      hex(hash256(record.subarray(0, 103)).subarray(0, 4)) !== hex(record.subarray(103))
+    )
+      fail('INVALID_BACKUP', 'Invalid Core P2MR payment backup');
+    const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
+    const derived = slh_dsa_shake_128s.keygen(seed);
+    try {
+      if (!equal(derived.secretKey, secret) ||
+          !equal(derived.publicKey, record.subarray(7, 39)))
+        fail('INVALID_BACKUP', 'Core P2MR payment key does not match its backup');
+      return { publicKey: hex(derived.publicKey), secretKey: hex(secret) };
+    } finally {
+      derived.secretKey.fill(0);
+    }
+  } finally {
+    seed.fill(0);
+    secret.fill(0);
+    record.fill(0);
+  }
+}
+
+/**
+ * Low-level local signer. The caller must derive this BIP341 script-path
+ * SIGHASH_DEFAULT digest from the approved transaction and every authenticated
+ * input prevout. Never accept a digest supplied by a dapp or remote peer.
+ */
+export async function signP2MRPaymentDigest(
+  encodedBackup: string,
+  genesisHash: string,
+  digestHex: string,
+  hrp: string
+): Promise<{
+  address: string;
+  publicKey: string;
+  leafHash: string;
+  witness: string[];
+}> {
+  const key = await decodeP2MRPaymentBackup(encodedBackup);
+  const secret = fromHex(key.secretKey, 'SLH payment secret', 64);
+  const digest = fromHex(digestHex, 'P2MR signing digest', 32);
+  try {
+    const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
+    const signature = slh_dsa_shake_128s.sign(digest, secret, {
+      context: text.encode('SYS_P2MR_SLH128S_SPEND_V1'),
+    });
+    const leaf = paymentSpendLeaf(genesisHash, key.publicKey);
+    return {
+      address: sentryP2MRAddress(paymentP2MRRoot(genesisHash, key.publicKey), hrp),
+      publicKey: key.publicKey,
+      leafHash: paymentP2MRLeafHash(genesisHash, key.publicKey),
+      witness: [hex(signature), key.publicKey, hex(leaf), hex(concat(Uint8Array.of(0xc3), sibling))],
+    };
+  } finally {
+    secret.fill(0);
+    digest.fill(0);
+  }
+}
+
+function authorityRoot(
+  genesis: Uint8Array,
+  role: SentryP2MRRole,
+  commitment: Uint8Array,
+  leafVersion: number
+): string {
+  const script = concat(
+    Uint8Array.from(rolePolicy[role].prefix),
+    vector(genesis),
+    vector(commitment),
+    Uint8Array.of(0xac)
+  );
+  return scriptRoot(script, leafVersion);
+}
+
+function scriptRoot(script: Uint8Array, leafVersion: number): string {
+  const leaf = taggedHash(
+    'TapLeaf',
+    Uint8Array.of(checkSentryP2MRLeafVersion(leafVersion)),
+    vector(script)
+  );
+  const ordered = hex(leaf) < hex(sibling) ? [leaf, sibling] : [sibling, leaf];
+  return hex(taggedHash('TapBranch', ...ordered));
+}
+
+export function sentryCollateralRootFromCommitment(
+  genesisHash: string,
+  commitmentHex: string
+): string {
+  const commitment = fromHex(commitmentHex, 'collateral key commitment', 32);
+  if (!nonzero(commitment))
+    fail('INVALID_KEY', 'Collateral key commitment cannot be zero');
+  return authorityRoot(
+    hashBytes(genesisHash, 'genesis hash'),
+    'collateral',
+    commitment,
+    SENTRY_SLH_P2MR_LEAF_VERSION
+  );
+}
+
+/** The cold commitment uses RPC uint256 display order; the owner root uses raw witness bytes. */
+export function boundCollateralSpendLeaf(
+  genesisHash: string, coldKeyCommitment: string, bootstrapOwnerRoot: string
+): Uint8Array {
+  const cold = hashBytes(coldKeyCommitment, 'cold key commitment');
+  const owner = fromHex(bootstrapOwnerRoot, 'bootstrap owner root', 32);
+  if (!nonzero(cold) || !nonzero(owner))
+    fail('INVALID_KEY', 'Bound collateral requires distinct cold and bootstrap owner authorities');
+  return concat(Uint8Array.of(0x54), vector(hashBytes(genesisHash)), vector(cold), vector(owner), Uint8Array.of(0xac));
+}
+
+export function boundCollateralP2MRRoot(
+  genesisHash: string, coldKeyCommitment: string, bootstrapOwnerRoot: string
+): string {
+  return scriptRoot(boundCollateralSpendLeaf(genesisHash, coldKeyCommitment, bootstrapOwnerRoot), SENTRY_SLH_P2MR_LEAF_VERSION);
+}
+
+export function sentryColdKeyCommitment(genesisHash: string, publicKey: string): string {
+  return hex(taggedHash('Syscoin/P2MR/SLH128s/CollateralKey/v1',
+    hashBytes(genesisHash), fromHex(publicKey, 'cold public key', 32)).reverse());
+}
+
+/** Derive the public descriptor from a Core bound cold backup, without exposing its secret. */
+export async function boundCollateralDescriptorFromBackup(
+  encoded: string, genesisHash: string, hrp: string
+): Promise<{coldKeyCommitment:string; bootstrapOwnerRoot:string; address:string}> {
+  return withBoundCollateralBackup(encoded, genesisHash, hrp, (_secret, _publicKey, descriptor) => descriptor);
+}
+
+/** Sign a wallet-computed BIP341 SIGHASH_DEFAULT digest for the specified external collateral. */
+export async function signBoundCollateralSpendDigest(
+  encoded: string, genesisHash: string, hrp: string, digestHex: string, expectedAddress: string
+): Promise<{ leafHash: string; witness: string[] }> {
+  return withBoundCollateralBackup(encoded, genesisHash, hrp, async (secret, publicKey, descriptor) => {
+    if (descriptor.address !== expectedAddress)
+      fail('COLLATERAL_MISMATCH', 'The cold backup does not match the reviewed collateral address');
+    const leaf = boundCollateralSpendLeaf(genesisHash, descriptor.coldKeyCommitment, descriptor.bootstrapOwnerRoot);
+    const {slh_dsa_shake_128s} = await import('@noble/post-quantum/slh-dsa.js');
+    const signature = slh_dsa_shake_128s.sign(fromHex(digestHex,'spend digest',32), secret,
+      {context:text.encode('SYS_P2MR_SLH128S_SPEND_V1'),extraEntropy:false});
+    return {leafHash: hex(taggedHash('TapLeaf',Uint8Array.of(SENTRY_SLH_P2MR_LEAF_VERSION),vector(leaf))),
+      witness:[hex(signature),hex(publicKey),hex(leaf),hex(concat(Uint8Array.of(0xc3),sibling))]};
+  });
+}
+
+async function withBoundCollateralBackup<T>(
+  encoded: string, genesisHash: string, hrp: string,
+  use: (secret:Uint8Array, publicKey:Uint8Array, descriptor:{coldKeyCommitment:string;bootstrapOwnerRoot:string;address:string}) => T | Promise<T>
+): Promise<T> {
+  const prefix = 'syspqkey1:';
+  if (typeof encoded !== 'string' || !encoded.startsWith(prefix))
+    fail('INVALID_BACKUP','Expected a bound Core collateral backup');
+  const bytes = fromHex(encoded.slice(prefix.length),'bound collateral backup',139);
+  try {
+    if (hex(bytes.subarray(0,7)) !== '5350514b010104' ||
+        !equal(hash256(bytes.subarray(0,135)).subarray(0,4),bytes.subarray(135)))
+      fail('INVALID_BACKUP','Invalid bound collateral backup');
+    const secret = bytes.subarray(39,103), publicKey = bytes.subarray(7,39);
+    const {slh_dsa_shake_128s} = await import('@noble/post-quantum/slh-dsa.js');
+    const pair = slh_dsa_shake_128s.keygen(secret.subarray(0,48));
+    try {
+      if (!equal(pair.secretKey,secret) || !equal(pair.publicKey,publicKey))
+        fail('INVALID_BACKUP','The collateral key does not match its backup');
+    } finally {pair.secretKey.fill(0);}
+    const coldKeyCommitment = sentryColdKeyCommitment(genesisHash,hex(publicKey));
+    const bootstrapOwnerRoot = hex(bytes.subarray(103,135));
+    const address = sentryP2MRAddress(boundCollateralP2MRRoot(genesisHash,coldKeyCommitment,bootstrapOwnerRoot),hrp);
+    if (sentryP2MRRoot(genesisHash,'owner',hex(publicKey)) === bootstrapOwnerRoot)
+      fail('KEY_REUSE','Cold collateral cannot share the bootstrap owner key');
+    return await use(secret,publicKey,{coldKeyCommitment,bootstrapOwnerRoot,address});
+  } finally {bytes.fill(0);}
+}
+
+/** RPC display order for the registration-time owner derivation anchor. */
+export function sentryBootstrapOwnerAnchor(outpoint: {txid: string; vout: number}): string {
+  return hex(hash256(concat(hashBytes(outpoint.txid), integerBytes(uint(outpoint.vout, 32, 'collateral output'), 4))).reverse());
+}
+
+export function sentryP2MRAddress(rootHex: string, hrp: string): string {
+  const root = fromHex(rootHex, 'P2MR root', 32);
+  if (!/^[a-z0-9]{1,20}$/.test(hrp) || !nonzero(root))
+    fail('INVALID_ADDRESS', 'Invalid P2MR root or network');
+  return bech32m.encode(hrp, [2, ...bech32m.toWords(root)]);
+}
+
+export function sentryP2MRRootFromAddress(
+  address: string,
+  hrp: string
+): string {
+  try {
+    const { prefix, words } = bech32m.decode(address as `${string}1${string}`);
+    const root = bech32m.fromWords(words.slice(1));
+    if (
+      prefix !== hrp ||
+      words[0] !== 2 ||
+      root.length !== 32 ||
+      !nonzero(root)
+    )
+      throw Error();
+    return hex(root);
+  } catch {
+    return fail('INVALID_ADDRESS', 'Expected a P2MR address for this network');
+  }
+}
+
+/** Core keeps the master offline and derives distinct initial and successor signers. */
+export async function deriveSentryOwnerKey(
+  masterHex: string,
+  path?: { proTxHash: string; keyVersion: number; nonce: string }
+): Promise<SentryAuthorityKey> {
+  const master = fromHex(masterHex, 'owner master', 64);
+  let seed: Uint8Array | undefined;
+  let secret: Uint8Array | undefined;
+  try {
+    if (!nonzero(master.subarray(32)))
+      fail('INVALID_KEY', 'Owner master must be bound to its network');
+    if (
+      path &&
+      (!uint(path.keyVersion, 32, 'owner version') ||
+        !nonzero(hashBytes(path.nonce, 'owner derivation nonce')) ||
+        !nonzero(hashBytes(path.proTxHash, 'owner derivation anchor')))
+    )
+      fail(
+        'KEY_VERSION',
+        'A derived owner requires a nonzero version, anchor and nonce'
+      );
+    const suffix = path
+      ? concat(
+          hashBytes(path.proTxHash),
+          integerBytes(path.keyVersion, 4),
+          hashBytes(path.nonce, 'owner derivation nonce')
+        )
+      : new Uint8Array();
+    const domain =
+      path?.keyVersion === 1
+        ? 'SYS_OWNER_WALLET_BOOTSTRAP_SLH_V1'
+        : path
+        ? 'SYS_OWNER_WALLET_SUCCESSOR_SLH_V1'
+        : 'SYS_OWNER_WALLET_INITIAL_SLH_V1';
+    seed = hmac(
+      sha512,
+      master.subarray(0, 32),
+      concat(text.encode(domain), master.subarray(32), suffix)
+    );
+    const { slh_dsa_shake_128s } = await import(
+      '@noble/post-quantum/slh-dsa.js'
+    );
+    const pair = slh_dsa_shake_128s.keygen(seed.subarray(0, 48));
+    secret = pair.secretKey;
+    return {
+      role: 'owner',
+      scheme: 'slh-dsa-shake-128s',
+      publicKey: hex(pair.publicKey),
+      secretKey: hex(secret),
+    };
+  } finally {
+    master.fill(0);
+    seed?.fill(0);
+    secret?.fill(0);
+  }
+}

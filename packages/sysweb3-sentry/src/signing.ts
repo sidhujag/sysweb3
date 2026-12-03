@@ -134,6 +134,9 @@ export async function signSentryOperation(
     previousTransactions: [...context.previousTransactions],
     node: {
       ...context.node,
+      pqOwnerRecord: context.node.pqOwnerRecord
+        ? { ...context.node.pqOwnerRecord }
+        : undefined,
       pqRecord: context.node.pqRecord
         ? { ...context.node.pqRecord }
         : undefined,

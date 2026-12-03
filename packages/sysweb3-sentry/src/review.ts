@@ -1,5 +1,6 @@
 import {
   MAX_MONEY,
+  MAX_TX_BYTES,
   Reader,
   amount,
   concat,
@@ -15,6 +16,7 @@ import {
   uint,
   vector,
 } from './bytes.js';
+import { readHistoricalOutputs } from './historical-outputs.js';
 import {
   type ServicePayload,
   decodeSentryTransaction,
@@ -43,6 +45,22 @@ function validateChain(value: unknown): SentryChain {
   if (chain.era !== 'legacy-v3' && chain.era !== 'pq-v4')
     fail('UNSUPPORTED_ERA', 'Unsupported Sentry era');
   return { genesisHash, era: chain.era };
+}
+
+export function checkP2MRActivation(
+  scriptHex: string,
+  context: { allowOwnerPreparation?: boolean },
+  use: 'payout' | 'funding'
+): void {
+  if (
+    scriptHex.length === 68 &&
+    scriptHex.startsWith('5220') &&
+    context.allowOwnerPreparation !== true
+  )
+    fail(
+      use === 'payout' ? 'P2MR_PAYOUT_INACTIVE' : 'P2MR_FUNDING_INACTIVE',
+      `P2MR ${use} is not active at the next block height`
+    );
 }
 
 export function validateSentryOperationRequest(
@@ -141,7 +159,7 @@ export function serializePQRecord(
   const firstEpoch = reader.number(4);
   if (
     version !== 1 ||
-    profile !== 1 ||
+    profile !== 2 ||
     usage !== 235 ||
     depth !== 16 ||
     generation < 1 ||
@@ -224,10 +242,13 @@ export function serviceAuthorizationDigest(
 export function reviewFunding(
   request: { transactionHex: string },
   context: {
+    chain: SentryChain;
+    allowOwnerPreparation?: boolean;
     previousTransactions: string[];
     maxFeeSatoshis: string;
     node?: { collateralOutpoint?: { txid: string; vout: number } };
-  }
+  },
+  newCollateralScript?: string
 ): bigint {
   if (
     !Array.isArray(context.previousTransactions) ||
@@ -235,10 +256,27 @@ export function reviewFunding(
   )
     fail('INVALID_FUNDING', 'Exact funding transactions are required');
   const tx = decodeSentryTransaction(request.transactionHex);
+  // Preserve the original aggregate byte budget while allowing a single large
+  // confirmed collateral transaction to fund a rollover.
+  const totalRawLength = context.previousTransactions.reduce(
+    (size, raw) => size + (typeof raw === 'string' ? raw.length : Infinity),
+    0
+  );
+  if (totalRawLength > 256 * MAX_TX_BYTES * 2)
+    fail(
+      'INVALID_FUNDING',
+      'Funding transaction data exceeds the wallet limit'
+    );
+  const wanted = new Map<string, Set<number>>();
+  for (const input of tx.inputs) {
+    const indexes = wanted.get(input.txid) ?? new Set<number>();
+    indexes.add(input.vout);
+    wanted.set(input.txid, indexes);
+  }
   const previous = new Map(
     context.previousTransactions.map((raw) => {
-      const transaction = decodeSentryTransaction(raw);
-      return [transaction.txid, transaction] as const;
+      const { txid, outputs } = readHistoricalOutputs(raw, wanted);
+      return [txid, outputs] as const;
     })
   );
   if (previous.size !== context.previousTransactions.length)
@@ -262,20 +300,23 @@ export function reviewFunding(
     }
     if (seen.has(key)) fail('DUPLICATE_INPUT', 'Duplicate transaction input');
     seen.add(key);
-    const prev = previous.get(input.txid);
-    if (!prev || !prev.outputs[input.vout])
-      fail('INVALID_FUNDING', 'Missing exact funding prevout');
+    const prev = previous.get(input.txid)?.get(input.vout);
+    if (!prev) fail('INVALID_FUNDING', 'Missing exact funding prevout');
+    if (prev.scriptHex === newCollateralScript)
+      fail('KEY_REUSE', 'Funded registration requires a fresh cold destination distinct from its funding inputs');
+    checkP2MRActivation(prev.scriptHex, context, 'funding');
     usedPrevious.add(input.txid);
-    totalIn += amount(prev.outputs[input.vout].valueSatoshis, 'input amount');
+    totalIn += amount(prev.valueSatoshis, 'input amount');
     if (totalIn > MAX_MONEY)
       fail('INVALID_AMOUNT', 'Total funding exceeds MAX_MONEY');
   }
   if (usedPrevious.size !== previous.size)
     fail('INVALID_FUNDING', 'Unreferenced funding transaction');
-  const totalOut = tx.outputs.reduce(
-    (sum, output) => sum + amount(output.valueSatoshis, 'output amount'),
-    0n
-  );
+  let totalOut = 0n;
+  for (const output of tx.outputs) {
+    checkP2MRActivation(output.scriptHex, context, 'funding');
+    totalOut += amount(output.valueSatoshis, 'output amount');
+  }
   const fee = totalIn - totalOut;
   if (fee < 0n || fee > amount(context.maxFeeSatoshis, 'maximum fee'))
     fail(
@@ -305,6 +346,9 @@ export function reviewSentryOperation(
   const { payload, outputIndex } = locateServicePayload(tx);
   if (payload.proTxHash !== context.node.proTxHash.toLowerCase())
     fail('NODE_MISMATCH', 'Payload targets a different registered node');
+  const payout = hex(payload.payoutScript);
+  if (payout !== context.node.operatorPayoutScript.toLowerCase())
+    checkP2MRActivation(payout, context, 'payout');
   const fee = reviewFunding(request, context);
   const authorizationHash = hex(serviceAuthorizationDigest(payload, context));
   return {
@@ -319,7 +363,7 @@ export function reviewSentryOperation(
       },
       operatorPayoutScript: {
         previous: hex(fromHex(context.node.operatorPayoutScript)),
-        next: hex(payload.payoutScript),
+        next: payout,
       },
       nevmAddress: {
         previous: normalizeNEVM(context.node.nevmAddress),

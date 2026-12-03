@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
@@ -8,6 +9,7 @@ import {
   importSentryAuthorityKey,
   reviewSentryGovernanceVote,
   sentryKeyId,
+  sentryP2MRRoot,
   signSentryGovernanceVote,
   validateSentryGovernanceVoteRequest,
   verifySentryGovernanceVote,
@@ -190,7 +192,7 @@ test('rejects malformed, noncanonical, unsupported and oversized requests', () =
   for (const mutate of [
     (r) => (r.extra = true),
     (r) => (r.version = 2),
-    (r) => (r.chain.era = 'pq-v4'),
+    (r) => (r.chain.era = 'unknown'),
     (r) => (r.chain.genesisHash = '0'.repeat(64)),
     (r) => (r.proposalHash = 'AA'.repeat(32)),
     (r) => (r.proposalHash = '0x' + '22'.repeat(32)),
@@ -331,4 +333,126 @@ test('matches native Core GetSignatureHash, GetHash and deterministic compact si
     assert.equal(signed.voteSig, v.voteSig);
     assert.equal(await verifySentryGovernanceVote(r, c, signed), true);
   }
+});
+
+test('PQ funding binds the registered voting leaf, anchor, key generation and proposal', async () => {
+  const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
+  const pair = slh_dsa_shake_128s.keygen(new Uint8Array(48).fill(0x53));
+  const signer = {
+    role: 'voting',
+    scheme: 'slh-dsa-shake-128s',
+    publicKey: Buffer.from(pair.publicKey).toString('hex'),
+    secretKey: Buffer.from(pair.secretKey).toString('hex'),
+  };
+  pair.secretKey.fill(0);
+  const r = copy(request);
+  r.chain.era = 'pq-v4';
+  const c = copy(context);
+  c.chain = r.chain;
+  c.signingBlock = { hash: '12345678'.repeat(8), height: 1805 };
+  const registered = c.nodes[0];
+  registered.votingKeyId = sentryP2MRRoot(
+    c.chain.genesisHash,
+    'voting',
+    signer.publicKey
+  );
+  registered.votingKeyVersion = 4;
+  registered.votingKeyActivatedHeight = 1700;
+  registered.ownerEnrolledHeight = 1650;
+  const result = await signSentryGovernanceVote(
+    r,
+    c,
+    registered.proTxHash,
+    signer
+  );
+  const {sentryColdKeyCommitment}=await import('../dist/p2mr.js');
+  const coldVote=structuredClone(c);
+  coldVote.nodes[0].boundCollateral={coldKeyCommitment:sentryColdKeyCommitment(c.chain.genesisHash, signer.publicKey),bootstrapOwnerRoot:'6b'.repeat(32)};
+  await assert.rejects(signSentryGovernanceVote(r,coldVote,registered.proTxHash,signer),/bound cold collateral/);
+  assert.equal(await verifySentryGovernanceVote(r,coldVote,result),false);
+  const envelope = Buffer.from(result.voteSig, 'base64');
+  // Syscoin Core native output from generate-pq-funding-vector.cpp.
+  assert.equal(
+    result.signatureHash,
+    '59614e2c043885d0a32fbe9ea4bb8c620ac4c04f9af3df9889efc43c72ee62f9'
+  );
+  assert.equal(
+    result.voteHash,
+    '0fbcef89809e13f958c21d29f64811fec50357d50bc5b26b55e77bc30f4ff8d7'
+  );
+  assert.equal(
+    createHash('sha256').update(envelope).digest('hex'),
+    '7d589e9cd897193054d2bf199ef3f067dd5dda7528e7bd2541142bd4e274ac10'
+  );
+  assert.equal(envelope.length, 7963);
+  assert.equal(envelope[0], 1);
+  assert.equal(envelope[1], 1);
+  assert.equal(envelope.readInt32LE(2), 1805);
+  assert.equal(envelope.readUInt32LE(70), 4);
+  assert.equal(envelope[74], 0xc2);
+  assert.equal(envelope.subarray(75, 107).toString('hex'), signer.publicKey);
+  assert.equal(await verifySentryGovernanceVote(r, c, result), true);
+  for (const offset of [0, 1, 2, 6, 38, 70, 74, 75, 107]) {
+    const changed = Buffer.from(envelope);
+    changed[offset] ^= 1;
+    assert.equal(
+      await verifySentryGovernanceVote(r, c, {
+        ...result,
+        voteSig: changed.toString('base64'),
+      }),
+      false
+    );
+  }
+  const retiredFormat = Buffer.from(envelope);
+  retiredFormat[0] = 2;
+  retiredFormat[1] = 0;
+  assert.equal(
+    await verifySentryGovernanceVote(r, c, {
+      ...result,
+      voteSig: retiredFormat.toString('base64'),
+    }),
+    false
+  );
+  const withoutLeaf = Buffer.concat([
+    envelope.subarray(0, 74),
+    envelope.subarray(75),
+  ]);
+  assert.equal(
+    await verifySentryGovernanceVote(r, c, {
+      ...result,
+      voteSig: withoutLeaf.toString('base64'),
+    }),
+    false
+  );
+  const moved = copy(c);
+  moved.nodes[0].votingKeyVersion++;
+  assert.equal(await verifySentryGovernanceVote(r, moved, result), false);
+  moved.nodes[0].votingKeyActivatedHeight = moved.signingBlock.height + 1;
+  assert.throws(() => reviewSentryGovernanceVote(r, moved));
+  const enrollment = copy(c);
+  enrollment.nodes[0].ownerEnrolledHeight = enrollment.signingBlock.height;
+  assert.equal(await verifySentryGovernanceVote(r, enrollment, result), true);
+  enrollment.nodes[0].ownerEnrolledHeight++;
+  assert.throws(
+    () => reviewSentryGovernanceVote(r, enrollment),
+    /not enrolled at the signing block/
+  );
+  assert.equal(await verifySentryGovernanceVote(r, enrollment, result), false);
+  delete enrollment.nodes[0].ownerEnrolledHeight;
+  assert.throws(
+    () => reviewSentryGovernanceVote(r, enrollment),
+    /owner enrollment height/
+  );
+  const wrongRole = copy(c);
+  wrongRole.nodes[0].votingKeyId = sentryP2MRRoot(
+    c.chain.genesisHash,
+    'owner',
+    signer.publicKey
+  );
+  await assert.rejects(
+    signSentryGovernanceVote(r, wrongRole, registered.proTxHash, signer)
+  );
+  await assert.rejects(
+    signSentryGovernanceVote(r, c, registered.proTxHash, key)
+  );
 });

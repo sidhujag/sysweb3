@@ -152,16 +152,19 @@ export function object(
 export class Reader {
   offset = 0;
   constructor(readonly bytes: Uint8Array) {}
-  read(size: number): Uint8Array {
+  skip(size: number): void {
     if (
       !Number.isSafeInteger(size) ||
       size < 0 ||
       size > this.bytes.length - this.offset
     )
       fail('TRUNCATED', 'Truncated serialization');
-    const out = this.bytes.slice(this.offset, this.offset + size);
     this.offset += size;
-    return out;
+  }
+  read(size: number): Uint8Array {
+    const start = this.offset;
+    this.skip(size);
+    return this.bytes.slice(start, this.offset);
   }
   integer(size: number, bigEndian = false): bigint {
     const bytes = this.read(size);
@@ -177,7 +180,8 @@ export class Reader {
     return Number(value);
   }
   size(limit: number): number {
-    const prefix = this.number(1);
+    this.skip(1);
+    const prefix = this.bytes[this.offset - 1];
     const value =
       prefix < 253
         ? prefix

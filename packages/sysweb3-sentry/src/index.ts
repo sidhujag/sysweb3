@@ -1,6 +1,10 @@
 export * from './types.js';
 export { SentryValidationError } from './bytes.js';
 export {
+  readSentryCollateralOutput,
+  stripSentryCollateralWitness,
+} from './historical-outputs.js';
+export {
   buildSentryServiceUpdate,
   decodeSentryTransaction,
   estimateSentrySignedVBytes,
@@ -24,19 +28,27 @@ export * from './management-types.js';
 export * from './governance.js';
 export {
   buildSentryRegistration,
+  getSentryBoundRegistrationColdKeyCommitment,
+  getSentryRegistrationColdKeyCommitment,
   buildSentryRegistrarUpdate,
   buildSentryRevocation,
   buildSentryOperatorUpdate,
   validateSentryManagementRequest,
+  validateSentryOwnerDraft,
+  isSentryOwnerDraft,
   sentryKeyIdFromAddress,
 } from './management-codec.js';
 export {
   importSentryAuthorityKey,
   sentryKeyId,
   reviewSentryManagementOperation,
+  reviewSentryOwnerDraft,
+  inspectSentryOwnerDraft,
+  bindSentryOwnerDraft,
   signSentryManagementOperation,
   verifySentryManagementOperation,
   matchesSentryManagementIntent,
   inspectSentryManagementOperation,
   getSentryManagementCapabilities,
 } from './management.js';
+export * from './p2mr.js';
