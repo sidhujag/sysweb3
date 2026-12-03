@@ -20,6 +20,7 @@ import {
   verifyP2MRLeafSignature,
   checkSentryP2MRLeafVersion,
   SENTRY_SLH_P2MR_LEAF_VERSION,
+  sentryColdKeyCommitment,
   sentryP2MRRoot,
 } from './p2mr.js';
 import { sentryKeyId } from './management.js';
@@ -63,6 +64,7 @@ export interface SentryGovernanceVoteRequest
 export interface SentryGovernanceVotingNode extends SentryGovernanceVoteNode {
   /** Registered Hash160 on legacy networks, raw voting P2MR root on PQ networks. */
   votingKeyId: string;
+  boundCollateral?: { coldKeyCommitment: string; bootstrapOwnerRoot: string };
   votingKeyVersion?: number;
   votingKeyActivatedHeight?: number;
   /** First confirmed owner enrollment, retained across owner rotations. */
@@ -141,6 +143,7 @@ function node(
           'valid',
           ...(signingBlock
             ? [
+                'boundCollateral',
                 'votingKeyVersion',
                 'votingKeyActivatedHeight',
                 'ownerEnrolledHeight',
@@ -173,8 +176,28 @@ function node(
       fail('INVALID_NODE', 'PQ owner was not enrolled at the signing block');
     if (version === 0 || height > signingBlock.height)
       fail('INVALID_NODE', 'Voting key was not active at the signing block');
+    const bound =
+      n.boundCollateral === undefined
+        ? undefined
+        : object(
+            n.boundCollateral,
+            ['coldKeyCommitment', 'bootstrapOwnerRoot'],
+            'bound collateral'
+          );
     return {
       ...result,
+      ...(bound && {
+        boundCollateral: {
+          coldKeyCommitment: canonicalHash(
+            bound.coldKeyCommitment,
+            'cold collateral key commitment'
+          ),
+          bootstrapOwnerRoot: canonicalHash(
+            bound.bootstrapOwnerRoot,
+            'bootstrap owner root'
+          ),
+        },
+      }),
       votingKeyId: canonicalHash(n.votingKeyId, 'voting root'),
       votingKeyVersion: version,
       votingKeyActivatedHeight: height,
@@ -478,6 +501,14 @@ export async function signSentryGovernanceVote(
       ) !== n.votingKeyId
     )
       fail('WRONG_KEY', 'Key does not match the registered voting root');
+    if (
+      n.boundCollateral &&
+      sentryColdKeyCommitment(
+        review.request.chain.genesisHash,
+        key.publicKey
+      ) === n.boundCollateral.coldKeyCommitment
+    )
+      fail('KEY_REUSE', 'The voting key exposes the bound cold collateral key');
     const secret = fromHex(key.secretKey, 'voting secret', 64);
     try {
       const { slh_dsa_shake_128s } = await import(
@@ -598,6 +629,11 @@ export async function verifySentryGovernanceVote(
       const publicKey = signature.subarray(header.length, header.length + 32);
       if (
         !equal(signature.subarray(0, header.length), header) ||
+        (n.boundCollateral &&
+          sentryColdKeyCommitment(
+            review.request.chain.genesisHash,
+            hex(publicKey)
+          ) === n.boundCollateral.coldKeyCommitment) ||
         sentryP2MRRoot(
           review.request.chain.genesisHash,
           'voting',

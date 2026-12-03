@@ -39,6 +39,9 @@ import {
   type ManagementPayload,
 } from './management-codec.js';
 import {
+  SENTRY_SLH_P2MR_LEAF_VERSION,
+  boundCollateralP2MRRoot,
+  sentryColdKeyCommitment,
   verifyP2MRLeafSignature,
   sentryCollateralRootFromCommitment,
   sentryP2MRAddress,
@@ -147,17 +150,45 @@ function checkRegisteredCollateral(
       'The registered collateral transaction is required'
     );
   const script = output.scriptHex;
+  const binding = context.node?.boundCollateral;
+  if (
+    binding &&
+    script !==
+      '5220' +
+        boundCollateralP2MRRoot(
+          context.chain.genesisHash,
+          binding.coldKeyCommitment,
+          binding.bootstrapOwnerRoot
+        )
+  )
+    fail(
+      'COLLATERAL_MISMATCH',
+      'Bound collateral descriptor does not match its registered output'
+    );
   if (/^5220[0-9a-f]{64}$/.test(script)) {
     const genesis = context.chain.genesisHash;
     const matchesRoot = (root: Uint8Array) =>
       nonzero(root) && script === '5220' + hex(root);
     if (
       matchesRoot(p.pqOwnerCommitment) ||
+      (binding &&
+        hex(p.pqOwnerCommitment) ===
+          binding.bootstrapOwnerRoot.toLowerCase()) ||
       (nonzero(p.pqOwnerOpening) &&
-        opensCollateral(genesis, script, hex(p.pqOwnerOpening))) ||
+        opensCollateral(
+          genesis,
+          script,
+          hex(p.pqOwnerOpening),
+          binding?.coldKeyCommitment
+        )) ||
       (p.kind === 'updateRegistrar'
         ? matchesRoot(p.pqVotingCommitment) || script === hex(p.payoutScript)
-        : opensCollateral(genesis, script, p.candidate.publicKey))
+        : opensCollateral(
+            genesis,
+            script,
+            p.candidate.publicKey,
+            binding?.coldKeyCommitment
+          ))
     )
       fail(
         'KEY_REUSE',
@@ -170,8 +201,14 @@ function checkRegisteredCollateral(
 function opensCollateral(
   genesis: string,
   script: string,
-  publicKey: string
+  publicKey: string,
+  boundColdCommitment?: string
 ): boolean {
+  if (boundColdCommitment)
+    return (
+      sentryColdKeyCommitment(genesis, publicKey) ===
+      boundColdCommitment.toLowerCase()
+    );
   return script === '5220' + sentryP2MRRoot(genesis, 'collateral', publicKey);
 }
 
@@ -583,31 +620,134 @@ function reviewManagement(
         )
       )
         fail('COLLATERAL_SPEND', 'Registration must not spend its collateral');
-      const collateralKeyId = /^0014[0-9a-f]{40}$/.test(script)
-        ? script.slice(4)
-        : /^76a914[0-9a-f]{40}88ac$/.test(script)
-        ? script.slice(6, -4)
-        : undefined;
-      if (!collateralKeyId)
-        fail(
-          'UNSUPPORTED_COLLATERAL',
-          'External collateral must use a single-key P2PKH/P2WPKH output'
+      if (p.boundCollateral) {
+        const { coldKeyCommitment, opening, nonce } = p.boundCollateral;
+        const genesis = context.chain.genesisHash;
+        const bootstrapRoot = ownerDraft
+          ? request.bootstrapOwnerRoot!
+          : sentryP2MRRoot(genesis, 'owner', hex(opening));
+        const cold = displayHash(coldKeyCommitment);
+        if (
+          (request.bootstrapOwnerRoot &&
+            request.bootstrapOwnerRoot !== bootstrapRoot) ||
+          script !==
+            '5220' + boundCollateralP2MRRoot(genesis, cold, bootstrapRoot)
+        )
+          fail(
+            'COLLATERAL_MISMATCH',
+            'The bootstrap owner and cold commitment do not match the external collateral'
+          );
+        const payout = hex(p.payoutScript);
+        if (
+          payout === script ||
+          payout === '5220' + bootstrapRoot ||
+          hex(p.pqVotingCommitment) === bootstrapRoot ||
+          (!ownerDraft &&
+            (hex(p.pqOwnerCommitment) === bootstrapRoot ||
+              sentryColdKeyCommitment(genesis, hex(opening)) === cold ||
+              sentryP2MRRoot(genesis, 'voting', hex(opening)) ===
+                hex(p.pqVotingCommitment) ||
+              '5220' + sentryP2MRRoot(genesis, 'payment', hex(opening)) ===
+                payout))
+        )
+          fail(
+            'KEY_REUSE',
+            'Bootstrap owner, live owner, voting, payout and cold collateral must stay separate'
+          );
+        if (ownerDraft)
+          fields.bootstrapEnrollmentIntent = hex(
+            hash256(
+              concat(
+                hashBytes(genesis),
+                managementPayloadBytes({
+                  ...p,
+                  inputsHash: new Uint8Array(32),
+                  primarySignature: new Uint8Array(),
+                })
+              )
+            )
+          );
+        fields.bootstrapOwnerRoot = bootstrapRoot;
+        fields.bootstrapOwnerAddress = sentryP2MRAddress(
+          bootstrapRoot,
+          context.network.bech32Hrp
         );
-      if (
-        collateralKeyId === hex(p.ownerKeyId) ||
-        collateralKeyId === hex(p.votingKeyId)
-      )
-        fail('KEY_REUSE', 'Collateral cannot reuse owner/voting authority');
-      fields.collateralSigningMessage = registrationMessage(p, context.network);
-      addAuth(
-        authorizations,
-        'collateral',
-        'collateral',
-        'secp256k1',
-        collateralKeyId,
-        registrationMessageDigest(p, context.network),
-        p.primarySignature
-      );
+        fields.coldKeyCommitment = cold;
+        fields.ownerSuccessorMode = 'automatic';
+        fields.pqOwnerDerivationNonce = displayHash(nonce);
+        const domain = 'SYS_PQ_BOUND_COLLATERAL_REGISTER_V1';
+        let digest = new Uint8Array();
+        if (!ownerDraft) {
+          const outputs = tx.outputs.map((o, i) =>
+            i === outputIndex
+              ? {
+                  ...o,
+                  scriptHex: hex(
+                    opReturn(
+                      managementPayloadBytes({
+                        ...p,
+                        primarySignature: new Uint8Array(),
+                      })
+                    )
+                  ),
+                }
+              : o
+          );
+          const inputs = tx.inputs.map((i) => ({
+            ...i,
+            scriptHex: '',
+            witness: [],
+          }));
+          digest = new Uint8Array(
+            hash256(
+              concat(
+                vector(new TextEncoder().encode(domain)),
+                hashBytes(genesis),
+                encodeTransaction({ ...tx, inputs, outputs }, false)
+              )
+            )
+          );
+        }
+        addAuth(
+          authorizations,
+          'owner',
+          'owner',
+          'slh-dsa-shake-128s',
+          ownerDraft ? bootstrapRoot : hex(opening),
+          digest,
+          p.primarySignature,
+          domain
+        );
+      } else {
+        const collateralKeyId = /^0014[0-9a-f]{40}$/.test(script)
+          ? script.slice(4)
+          : /^76a914[0-9a-f]{40}88ac$/.test(script)
+          ? script.slice(6, -4)
+          : undefined;
+        if (!collateralKeyId)
+          fail(
+            'UNSUPPORTED_COLLATERAL',
+            'External collateral must use a single-key P2PKH/P2WPKH output'
+          );
+        if (
+          collateralKeyId === hex(p.ownerKeyId) ||
+          collateralKeyId === hex(p.votingKeyId)
+        )
+          fail('KEY_REUSE', 'Collateral cannot reuse owner/voting authority');
+        fields.collateralSigningMessage = registrationMessage(
+          p,
+          context.network
+        );
+        addAuth(
+          authorizations,
+          'collateral',
+          'collateral',
+          'secp256k1',
+          collateralKeyId,
+          registrationMessageDigest(p, context.network),
+          p.primarySignature
+        );
+      }
     }
     if (p.version === 3) {
       const roleScripts = [
@@ -622,13 +762,49 @@ function reviewManagement(
           'KEY_REUSE',
           'Owner, voting, collateral and payout addresses must be separate'
         );
-      fields.ownerAddress = sentryP2MRAddress(
-        hex(p.pqOwnerCommitment),
-        context.network.bech32Hrp
-      );
+      if (nonzero(p.pqOwnerCommitment))
+        fields.ownerAddress = sentryP2MRAddress(
+          hex(p.pqOwnerCommitment),
+          context.network.bech32Hrp
+        );
       fields.votingAddress = sentryP2MRAddress(
         hex(p.pqVotingCommitment),
         context.network.bech32Hrp
+      );
+    }
+    if (request.fundingOutpoint) {
+      const prior = findSentryCollateralOutput(
+        context.previousTransactions,
+        request.fundingOutpoint
+      );
+      if (!prior || !/^5220[0-9a-f]{64}$/.test(prior.scriptHex))
+        fail(
+          'UNSUPPORTED_FUNDING',
+          'Explicit registration funding requires a PAYMENT P2MR input'
+        );
+      if (
+        script === prior.scriptHex ||
+        script !==
+          '5220' +
+            sentryCollateralRootFromCommitment(
+              context.chain.genesisHash,
+              hex(
+                hashBytes(
+                  request.fundingCollateralKeyCommitment,
+                  'destination cold key commitment'
+                )
+              )
+            )
+      )
+        fail(
+          'COLLATERAL_MISMATCH',
+          'Selected funding must create the independently committed cold collateral output'
+        );
+      fields.selectedFundingOutpoint =
+        request.fundingOutpoint.txid + ':' + request.fundingOutpoint.vout;
+      fields.selectedFundingAddress = scriptAddress(
+        fromHex(prior.scriptHex),
+        context.network
       );
     }
     fields.collateral = internal
@@ -941,6 +1117,14 @@ async function verifyAuthority(
       );
     }
     if (auth.role === 'owner') {
+      if (payload.kind === 'register' && payload.boundCollateral)
+        return verifyP2MRLeafSignature(
+          SENTRY_SLH_P2MR_LEAF_VERSION,
+          payload.boundCollateral.opening,
+          digest,
+          signature,
+          new TextEncoder().encode(auth.context!)
+        );
       if (!isEnrolledOwnerPayload(payload)) return false;
       return verifyP2MRLeafSignature(
         payload.ownerLeafVersion,
@@ -1125,8 +1309,11 @@ export function bindSentryOwnerDraft(
     undefined,
     true
   );
-  if (!isEnrolledOwnerPayload(payload))
-    fail('INVALID_OWNER_DRAFT', 'Expected an enrolled owner');
+  if (
+    !(payload.kind === 'register' && payload.boundCollateral) &&
+    !isEnrolledOwnerPayload(payload)
+  )
+    fail('INVALID_OWNER_DRAFT', 'Expected an owner authorization');
   const successor = fromHex(local.pqOwnerCommitment, 'successor root', 32);
   const nonce = fromHex(
     local.pqOwnerDerivationNonce,
@@ -1145,13 +1332,15 @@ export function bindSentryOwnerDraft(
       'Automatic owner rotation requires a fresh derived address and nonce'
     );
   }
-  payload.pqOwnerOpening = fromHex(
-    local.pqOwnerOpening,
-    'current owner opening',
-    32
-  );
+  const opening = fromHex(local.pqOwnerOpening, 'current owner opening', 32);
+  if (payload.kind === 'register') {
+    payload.boundCollateral!.opening = opening;
+    payload.boundCollateral!.nonce = nonce;
+  } else {
+    payload.pqOwnerOpening = opening;
+    payload.pqOwnerDerivationNonce = nonce;
+  }
   payload.pqOwnerCommitment = successor;
-  payload.pqOwnerDerivationNonce = nonce;
   tx.outputs[outputIndex].scriptHex = hex(
     opReturn(managementPayloadBytes(payload))
   );
@@ -1173,7 +1362,10 @@ export function matchesSentryManagementIntent(
     if (
       a.operation !== b.operation ||
       a.chain.genesisHash !== b.chain.genesisHash ||
-      a.chain.era !== b.chain.era
+      a.chain.era !== b.chain.era ||
+      a.fundingOutpoint?.txid !== b.fundingOutpoint?.txid ||
+      a.fundingOutpoint?.vout !== b.fundingOutpoint?.vout ||
+      a.fundingCollateralKeyCommitment !== b.fundingCollateralKeyCommitment
     )
       return false;
     const first = managementPayload(a.transactionHex, undefined, draft);
@@ -1181,19 +1373,37 @@ export function matchesSentryManagementIntent(
     if (draft) {
       const blinded = first.payload,
         opened = second.payload;
-      if (
-        !isEnrolledOwnerPayload(blinded) ||
-        !isEnrolledOwnerPayload(opened) ||
-        !nonzero(opened.pqOwnerOpening) ||
-        !nonzero(opened.pqOwnerCommitment)
-      )
-        return false;
-      if (!nonzero(blinded.pqOwnerCommitment)) {
-        if (!nonzero(opened.pqOwnerDerivationNonce)) return false;
+      if (blinded.kind === 'register' && blinded.boundCollateral) {
+        if (
+          opened.kind !== 'register' ||
+          !opened.boundCollateral ||
+          sentryP2MRRoot(
+            a.chain.genesisHash,
+            'owner',
+            hex(opened.boundCollateral.opening)
+          ) !== a.bootstrapOwnerRoot ||
+          (b.bootstrapOwnerRoot &&
+            a.bootstrapOwnerRoot !== b.bootstrapOwnerRoot)
+        )
+          return false;
+        opened.boundCollateral.opening.fill(0);
+        opened.boundCollateral.nonce.fill(0);
         opened.pqOwnerCommitment.fill(0);
-        opened.pqOwnerDerivationNonce.fill(0);
+      } else {
+        if (
+          !isEnrolledOwnerPayload(blinded) ||
+          !isEnrolledOwnerPayload(opened) ||
+          !nonzero(opened.pqOwnerOpening) ||
+          !nonzero(opened.pqOwnerCommitment)
+        )
+          return false;
+        if (!nonzero(blinded.pqOwnerCommitment)) {
+          if (!nonzero(opened.pqOwnerDerivationNonce)) return false;
+          opened.pqOwnerCommitment.fill(0);
+          opened.pqOwnerDerivationNonce.fill(0);
+        }
+        opened.pqOwnerOpening.fill(0);
       }
-      opened.pqOwnerOpening.fill(0);
     }
     const clean = (
       req: SentryManagementRequest,
@@ -1272,6 +1482,8 @@ export function getSentryManagementCapabilities() {
     roles: ['collateral', 'owner', 'operator', 'voting'] as const,
     schemes: ['secp256k1', 'bls-basic', 'slh-dsa-shake-128s'] as const,
     externalCollateralOnly: false,
+    boundCollateralRegistration: true,
+    selectedFundingRegistration: true,
     precomputedOperatorChildCommitmentRequired: true,
   };
 }

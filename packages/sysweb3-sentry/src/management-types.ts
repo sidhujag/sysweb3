@@ -42,6 +42,11 @@ export interface SentryManagementRequest {
     | 'rotateOperator';
   chain: SentryChain;
   transactionHex: string;
+  /** Descriptor hint for a blinded external registration, authenticated against its collateral output. */
+  bootstrapOwnerRoot?: string;
+  /** Explicit PAYMENT input selected for an internal funded registration. */
+  fundingCollateralKeyCommitment?: string;
+  fundingOutpoint?: { txid: string; vout: number };
 }
 export interface SentryManagementContext {
   chain: SentryChain;
@@ -102,6 +107,9 @@ interface Funding {
   lockTime?: number;
 }
 export interface BuildSentryRegistration extends Funding {
+  boundCollateral?: { coldKeyCommitment: string; bootstrapOwnerRoot: string };
+  fundingCollateralKeyCommitment?: string;
+  fundingOutpoint?: { txid: string; vout: number };
   collateralOutpoint: { txid: string; vout: number };
   service: string;
   ownerKeyId?: string;

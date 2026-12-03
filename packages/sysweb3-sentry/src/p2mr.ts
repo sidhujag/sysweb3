@@ -215,6 +215,10 @@ function authorityRoot(
     vector(commitment),
     Uint8Array.of(0xac)
   );
+  return scriptRoot(script, leafVersion);
+}
+
+function scriptRoot(script: Uint8Array, leafVersion: number): string {
   const leaf = taggedHash(
     'TapLeaf',
     Uint8Array.of(checkSentryP2MRLeafVersion(leafVersion)),
@@ -237,6 +241,84 @@ export function sentryCollateralRootFromCommitment(
     commitment,
     SENTRY_SLH_P2MR_LEAF_VERSION
   );
+}
+
+/** The cold commitment uses RPC uint256 display order; the owner root uses raw witness bytes. */
+export function boundCollateralSpendLeaf(
+  genesisHash: string, coldKeyCommitment: string, bootstrapOwnerRoot: string
+): Uint8Array {
+  const cold = hashBytes(coldKeyCommitment, 'cold key commitment');
+  const owner = fromHex(bootstrapOwnerRoot, 'bootstrap owner root', 32);
+  if (!nonzero(cold) || !nonzero(owner))
+    fail('INVALID_KEY', 'Bound collateral requires distinct cold and bootstrap owner authorities');
+  return concat(Uint8Array.of(0x54), vector(hashBytes(genesisHash)), vector(cold), vector(owner), Uint8Array.of(0xac));
+}
+
+export function boundCollateralP2MRRoot(
+  genesisHash: string, coldKeyCommitment: string, bootstrapOwnerRoot: string
+): string {
+  return scriptRoot(boundCollateralSpendLeaf(genesisHash, coldKeyCommitment, bootstrapOwnerRoot), SENTRY_SLH_P2MR_LEAF_VERSION);
+}
+
+export function sentryColdKeyCommitment(genesisHash: string, publicKey: string): string {
+  return hex(taggedHash('Syscoin/P2MR/SLH128s/CollateralKey/v1',
+    hashBytes(genesisHash), fromHex(publicKey, 'cold public key', 32)).reverse());
+}
+
+/** Derive the public descriptor from a Core bound cold backup, without exposing its secret. */
+export async function boundCollateralDescriptorFromBackup(
+  encoded: string, genesisHash: string, hrp: string
+): Promise<{coldKeyCommitment:string; bootstrapOwnerRoot:string; address:string}> {
+  return withBoundCollateralBackup(encoded, genesisHash, hrp, (_secret, _publicKey, descriptor) => descriptor);
+}
+
+/** Sign a wallet-computed BIP341 SIGHASH_DEFAULT digest for the specified external collateral. */
+export async function signBoundCollateralSpendDigest(
+  encoded: string, genesisHash: string, hrp: string, digestHex: string, expectedAddress: string
+): Promise<{ leafHash: string; witness: string[] }> {
+  return withBoundCollateralBackup(encoded, genesisHash, hrp, async (secret, publicKey, descriptor) => {
+    if (descriptor.address !== expectedAddress)
+      fail('COLLATERAL_MISMATCH', 'The cold backup does not match the reviewed collateral address');
+    const leaf = boundCollateralSpendLeaf(genesisHash, descriptor.coldKeyCommitment, descriptor.bootstrapOwnerRoot);
+    const {slh_dsa_shake_128s} = await import('@noble/post-quantum/slh-dsa.js');
+    const signature = slh_dsa_shake_128s.sign(fromHex(digestHex,'spend digest',32), secret,
+      {context:text.encode('SYS_P2MR_SLH128S_SPEND_V1'),extraEntropy:false});
+    return {leafHash: hex(taggedHash('TapLeaf',Uint8Array.of(SENTRY_SLH_P2MR_LEAF_VERSION),vector(leaf))),
+      witness:[hex(signature),hex(publicKey),hex(leaf),hex(concat(Uint8Array.of(0xc3),sibling))]};
+  });
+}
+
+async function withBoundCollateralBackup<T>(
+  encoded: string, genesisHash: string, hrp: string,
+  use: (secret:Uint8Array, publicKey:Uint8Array, descriptor:{coldKeyCommitment:string;bootstrapOwnerRoot:string;address:string}) => T | Promise<T>
+): Promise<T> {
+  const prefix = 'syspqkey1:';
+  if (typeof encoded !== 'string' || !encoded.startsWith(prefix))
+    fail('INVALID_BACKUP','Expected a bound Core collateral backup');
+  const bytes = fromHex(encoded.slice(prefix.length),'bound collateral backup',139);
+  try {
+    if (hex(bytes.subarray(0,7)) !== '5350514b010104' ||
+        !equal(hash256(bytes.subarray(0,135)).subarray(0,4),bytes.subarray(135)))
+      fail('INVALID_BACKUP','Invalid bound collateral backup');
+    const secret = bytes.subarray(39,103), publicKey = bytes.subarray(7,39);
+    const {slh_dsa_shake_128s} = await import('@noble/post-quantum/slh-dsa.js');
+    const pair = slh_dsa_shake_128s.keygen(secret.subarray(0,48));
+    try {
+      if (!equal(pair.secretKey,secret) || !equal(pair.publicKey,publicKey))
+        fail('INVALID_BACKUP','The collateral key does not match its backup');
+    } finally {pair.secretKey.fill(0);}
+    const coldKeyCommitment = sentryColdKeyCommitment(genesisHash,hex(publicKey));
+    const bootstrapOwnerRoot = hex(bytes.subarray(103,135));
+    const address = sentryP2MRAddress(boundCollateralP2MRRoot(genesisHash,coldKeyCommitment,bootstrapOwnerRoot),hrp);
+    if (sentryP2MRRoot(genesisHash,'owner',hex(publicKey)) === bootstrapOwnerRoot)
+      fail('KEY_REUSE','Cold collateral cannot share the bootstrap owner key');
+    return await use(secret,publicKey,{coldKeyCommitment,bootstrapOwnerRoot,address});
+  } finally {bytes.fill(0);}
+}
+
+/** RPC display order for the registration-time owner derivation anchor. */
+export function sentryBootstrapOwnerAnchor(outpoint: {txid: string; vout: number}): string {
+  return hex(hash256(concat(hashBytes(outpoint.txid), integerBytes(uint(outpoint.vout, 32, 'collateral output'), 4))).reverse());
 }
 
 export function sentryP2MRAddress(rootHex: string, hrp: string): string {
@@ -277,8 +359,16 @@ export async function deriveSentryOwnerKey(
   try {
     if (!nonzero(master.subarray(32)))
       fail('INVALID_KEY', 'Owner master must be bound to its network');
-    if (path && uint(path.keyVersion, 32, 'owner version') < 2)
-      fail('KEY_VERSION', 'A successor requires a later owner version');
+    if (
+      path &&
+      (!uint(path.keyVersion, 32, 'owner version') ||
+        !nonzero(hashBytes(path.nonce, 'owner derivation nonce')) ||
+        !nonzero(hashBytes(path.proTxHash, 'owner derivation anchor')))
+    )
+      fail(
+        'KEY_VERSION',
+        'A derived owner requires a nonzero version, anchor and nonce'
+      );
     const suffix = path
       ? concat(
           hashBytes(path.proTxHash),
@@ -286,9 +376,12 @@ export async function deriveSentryOwnerKey(
           hashBytes(path.nonce, 'owner derivation nonce')
         )
       : new Uint8Array();
-    const domain = path
-      ? 'SYS_OWNER_WALLET_SUCCESSOR_SLH_V1'
-      : 'SYS_OWNER_WALLET_INITIAL_SLH_V1';
+    const domain =
+      path?.keyVersion === 1
+        ? 'SYS_OWNER_WALLET_BOOTSTRAP_SLH_V1'
+        : path
+        ? 'SYS_OWNER_WALLET_SUCCESSOR_SLH_V1'
+        : 'SYS_OWNER_WALLET_INITIAL_SLH_V1';
     seed = hmac(
       sha512,
       master.subarray(0, 32),
