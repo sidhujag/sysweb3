@@ -10,6 +10,7 @@ import {
   importSentryAuthorityKey,
   reviewSentryManagementOperation,
   signSentryManagementOperation,
+  validateSentryManagementRequest,
   verifySentryManagementOperation,
   sentryKeyId,
   sentryP2MRRoot,
@@ -133,6 +134,10 @@ test('legacy existing-collateral registration binds message to actual payload an
     payoutScript: PAYOUT,
     operatorRewardBasisPoints: 250,
   });
+  const feeSigned = decodeSentryTransaction(req.transactionHex);
+  feeSigned.inputs[0].witness = Array(14).fill('00'.repeat(7856));
+  const transactionHex = hex(encodeTransaction(feeSigned));
+  assert.equal(validateSentryManagementRequest({ ...req, transactionHex }).transactionHex, transactionHex);
   const review = reviewSentryManagementOperation(req, f.context);
   assert.equal(review.authorizations[0].role, 'collateral');
   assert.equal(review.fields.collateralSatoshis, '10000000000000');

@@ -7,19 +7,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v3
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v3
         with:
           node-version-file: '.nvmrc'
       - name: Install pinned Yarn
         run: npm install --global yarn@1.22.22 --ignore-scripts
-      - run: yarn install --frozen-lockfile
-      - name: Install keyring source-test dependencies
-        run: |
-          for package in sysweb3-core sysweb3-network sysweb3-utils sysweb3-keyring; do
-            yarn --cwd "packages/$package" install --frozen-lockfile --ignore-scripts
-          done
-      - name: Build and stage reviewed workspace dependencies
-        run: node scripts/stage-workspace-packages.cjs
+      - name: Build and install the checkout dependencies for keyring source tests
+        run: bash scripts/prepare-keyring-source-ci.sh "$RUNNER_TEMP"
       - run: |
           touch .env
           echo SEED_LAW_COOK=${{ secrets.SEED_LAW_COOK }} >> .env
@@ -73,6 +69,7 @@ jobs:
           # The initialization fixtures retain their existing hardware timers.
           # forceExit preserves the test result; it does not skip assertions.
           NODE_ENV=test node ../../node_modules/jest/bin/jest.js --config jest.config.js --runInBand --silent --forceExit \
+            test/payment-p2mr.spec.ts \
             test/unit/storage-core.spec.ts \
             test/unit/keyring-manager/device-unlock.spec.ts \
             test/unit/keyring-manager/software-entry.spec.ts \
@@ -121,3 +118,23 @@ jobs:
             test/unit/keyring-manager/import-watchonly.spec.ts \
             test/unit/keyring-manager/watch-descriptor-lifecycle.spec.ts \
             test/unit/utils/watch-descriptor.spec.ts
+
+      - name: Pack reviewed SDKs for downstream PR checks
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/p2mr-payment-keyring'
+        working-directory: packages/sysweb3-keyring
+        env:
+          REVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff --quiet "$REVIEW_HEAD" HEAD -- :/
+          node ../../scripts/package/copy.js
+          npm pack ./dist --pack-destination "$RUNNER_TEMP"
+      - name: Make the source-test packages available to Pali
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/p2mr-payment-keyring'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: reviewed-sdk-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/sidhujag-sysweb3-utils-*.tgz
+            ${{ runner.temp }}/sidhujag-sysweb3-sentry-*.tgz
+            ${{ runner.temp }}/sidhujag-sysweb3-keyring-*.tgz
+          if-no-files-found: error

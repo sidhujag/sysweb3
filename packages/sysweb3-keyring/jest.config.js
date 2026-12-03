@@ -2,7 +2,9 @@ module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx'],
+  transformIgnorePatterns: ['/node_modules/(?!@sidhujag/sysweb3-sentry/|@noble/|@scure/)'],
   transform: {
+    '^.+\\.js$': ['babel-jest', { presets: [['@babel/preset-env', { targets: { node: 'current' } }]] }],
     '^.+\\.(ts|tsx)$': [
       'ts-jest',
       {},

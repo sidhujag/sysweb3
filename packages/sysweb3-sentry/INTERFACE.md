@@ -266,7 +266,10 @@ Set the chain era to `pq-v4`. The wallet resolves the signing block and
 checks its hash and height against its own chain source. Each trusted node
 supplies the raw voting P2MR root as `votingKeyId`, the registered
 `votingKeyVersion`, `votingKeyActivatedHeight` and `ownerEnrolledHeight` from
-Core's `pqOwnerKeyEnrollmentHeight`. The owner's first enrollment must be at or
+Core's `pqOwnerKeyEnrollmentHeight`. Each PQ node also supplies `ownerCommitment`,
+its current owner witness program as 64 lowercase hexadecimal digits in script
+byte order. Signing and verification reject a voting key that opens this owner
+commitment. The owner's first enrollment must be at or
 before the signing block. Later owner rotations retain that first height.
 The signed digest includes
 the genesis, anchor, sentry, delegate version, P2MR leaf version, delegate

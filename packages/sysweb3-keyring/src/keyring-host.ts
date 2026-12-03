@@ -1,3 +1,4 @@
+import type { SignP2MRPayment } from './payment-p2mr';
 import { createVaultPersistence } from './storage-core';
 
 import type {
@@ -81,6 +82,7 @@ export type SecretLifetimePolicy = 'session' | 'operation';
 export type KeyringOptions = {
   /** Session is the existing extension policy. Mobile must explicitly select operation. */
   secretLifetime?: SecretLifetimePolicy;
+  signP2MRPayment?: SignP2MRPayment;
   captureEvmSubmission: CaptureEvmSubmission | null;
   receiveDeviceUnlock?(controls: DeviceUnlockControls): void;
 };
@@ -92,6 +94,7 @@ export interface KeyringHostBinding {
 
 type PreparedHost = Omit<BoundHost, 'deviceUnlockPort'> & {
   authority: KeyringHost;
+  signP2MRPayment?: SignP2MRPayment;
   captureEvmSubmission: CaptureEvmSubmission | null;
   secretLifetime: SecretLifetimePolicy;
   deviceUnlock?: {
@@ -121,6 +124,7 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
   const { deviceUnlockPort, ...storage } = bound;
   const {
     captureEvmSubmission,
+    signP2MRPayment,
     receiveDeviceUnlock,
     secretLifetime = 'session',
   } = options ?? {};
@@ -133,10 +137,13 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     throw new TypeError(
       'Keyring host requires an explicit EVM submission capability'
     );
+  if (signP2MRPayment !== undefined && typeof signP2MRPayment !== 'function')
+    throw new TypeError('Invalid local P2MR payment signer');
   const dependencies = {
     ...storage,
     authority: host,
     captureEvmSubmission,
+    signP2MRPayment,
     secretLifetime,
   };
   if (receiveDeviceUnlock === undefined)

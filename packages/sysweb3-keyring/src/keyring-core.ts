@@ -26,6 +26,13 @@ const SLH_DSA_SETUP_SECRET_HEX_LENGTH = 64;
 const SLH_DSA_PARAMETER_SET = 'SLH-DSA-SHA2-128-24';
 
 import { currentVaultRefusals } from './current-vault-refusal';
+import {
+  p2mrPaymentBackupFromSeed,
+  paymentAddressForPublicKey,
+  paymentP2MRNetwork,
+  previewP2MRPaymentBackup,
+  signP2MRPaymentPsbt,
+} from './payment-p2mr';
 import { isHexString } from './ethers-v6';
 import {
   assertHardwareOperationCurrent,
@@ -410,6 +417,7 @@ export class KeyringCore<
   private sessionPassword: SecureBuffer | null = null;
   private sessionMnemonic: SecureBuffer | null = null; // can be a mnemonic or a zprv, can be changed to a zprv when using an imported wallet
   private privateRecordSessionRevision = 0;
+  private readonly signP2MRPayment?: import('./payment-p2mr').SignP2MRPayment;
   private sessionLifetime = new AbortController();
   private readonly secretLifetime: 'session' | 'operation';
   private publicSession = false;
@@ -430,6 +438,7 @@ export class KeyringCore<
   ) {
     const dependencies = takeKeyringHostBinding(binding);
     this.authority = dependencies.authority;
+    this.signP2MRPayment = dependencies.signP2MRPayment;
     this.secretLifetime = dependencies.secretLifetime;
     this.#sessionOwnership = {
       tracker: dependencies.sessionOwner,
@@ -2298,7 +2307,7 @@ export class KeyringCore<
   public isSeedValid = (seedPhrase: string) =>
     BIP84.validateMnemonic(seedPhrase);
 
-  public createNewSeed = (wordCount = 12) => {
+  public createNewSeed = (wordCount = 24) => {
     if (![12, 15, 18, 21, 24].includes(wordCount)) {
       throw new RangeError('Unsupported BIP39 word count');
     }
@@ -2590,6 +2599,61 @@ export class KeyringCore<
     // The calling code should handle the Redux dispatch
     // Return the created account for Pali to add to store
     return importedAccount;
+  }
+
+  /** Preview the selected network's P2MR address without importing the key. */
+  public async previewP2MRPaymentBackup(encoded: string) {
+    if (!this.isUnlocked()) throw new Error('Wallet must be unlocked');
+    const network = this.getVault().activeNetwork;
+    return previewP2MRPaymentBackup(encoded, network);
+  }
+
+  public async generateP2MRPaymentBackup() {
+    if (!this.isUnlocked()) throw new Error('Wallet must be unlocked');
+    const vault = this.getVault();
+    const { genesisHash, hrp } = paymentP2MRNetwork(vault.activeNetwork);
+    const mnemonic = this.getDecryptedMnemonic().normalize('NFKD');
+    if (!this.isSeedValid(mnemonic))
+      throw new Error('Seed-backed P2MR payments require a valid wallet phrase. You can import a separately backed-up payment key.');
+    const imported = Object.values<IKeyringAccountState>(vault.accounts[KeyringAccountType.Imported]);
+    const used = new Set(imported.map((account) => account.paymentDerivationIndex));
+    const revision = this.privateRecordSessionRevision;
+    const assertCurrent = () => {
+      if (!this.isUnlocked() || revision !== this.privateRecordSessionRevision ||
+          paymentP2MRNetwork(this.getVault().activeNetwork).genesisHash !== genesisHash)
+        throw new Error('Payment account creation context changed');
+    };
+    const root = CryptoJS.PBKDF2(mnemonic, 'mnemonic', {
+      hasher: CryptoJS.algo.SHA512,
+      iterations: 2048,
+      keySize: 512 / 32,
+    });
+    try {
+      // Every child requires the secret BIP39 seed. The network and payment-only
+      // domain separate this branch from ECDSA, Sentry roles and SLH session keys.
+      for (let index = 0; index <= imported.length; index++) {
+        if (used.has(index)) continue;
+        const path = `PALI/P2MR/SLH-DSA-SHAKE-128s/payment/v1/${genesisHash}/account/${index}/receive/0`;
+        const child = CryptoJS.HmacSHA512(path, root);
+        const seed = new Uint8Array(48);
+        try {
+          for (let i = 0; i < seed.length; i++)
+            seed[i] = child.words[i >>> 2] >>> (24 - 8 * (i % 4));
+          const key = await p2mrPaymentBackupFromSeed(seed);
+          assertCurrent();
+          const address = paymentAddressForPublicKey(genesisHash, hrp, key.publicKey);
+          // A separately restored backup may already occupy this deterministic child.
+          if (!this.accountAddressExists(vault.accounts, address))
+            return { ...key, paymentDerivationIndex: index };
+        } finally {
+          seed.fill(0);
+          child.words.fill(0);
+        }
+      }
+      throw new Error('Payment account index unavailable');
+    } finally {
+      root.words.fill(0);
+    }
   }
 
   // Import a WIF on UTXO networks and force legacy P2PKH address/type.
@@ -3172,6 +3236,20 @@ export class KeyringCore<
 
       if (this.isZprv(decrypted)) {
         signerForUse = this.createFreshUTXOSigner(decrypted, accountId);
+      } else if (decrypted.startsWith('syspqkey1:')) {
+        const accountAddress =
+          vault.accounts[KeyringAccountType.Imported][accountId].address;
+        signerForUse = {
+          sign: (psbt: Psbt) =>
+            signP2MRPaymentPsbt(
+              psbt,
+              decrypted,
+              vault.activeNetwork,
+              accountAddress,
+              this.signP2MRPayment,
+              assertCurrent
+            ),
+        };
       } else {
         // Treat as WIF single-address signer wrapper exposing sign(psbt)
         const network = vault.activeNetwork;
@@ -3897,6 +3975,32 @@ export class KeyringCore<
   ) {
     const vault = this.getVault();
     const { accounts } = vault;
+    if (privKey.startsWith('syspqkey1:')) {
+      if (options?.utxoAddressType)
+        throw new Error('A P2MR payment backup already fixes its address type');
+      const { address, paymentCommitment } = await previewP2MRPaymentBackup(
+        privKey,
+        vault.activeNetwork
+      );
+      if (this.accountAddressExists(accounts, address))
+        throw new Error('Account already exists on your Wallet.');
+      const id = this.getNextAccountId(accounts[KeyringAccountType.Imported]);
+      return {
+        ...initialActiveImportedAccountState,
+        address,
+        paymentCommitment,
+        label: label || `Imported ${id + 1}`,
+        id,
+        balances: { syscoin: 0, ethereum: 0 },
+        isImported: true,
+        xprv: this.withSecureData((sessionPwd) =>
+          CryptoJS.AES.encrypt(privKey, sessionPwd).toString()
+        ),
+        // Single-address accounts use their address for lookup and change.
+        xpub: address,
+        assets: { syscoin: [], ethereum: [] },
+      } as IKeyringAccountState;
+    }
     let importedAccountValue: {
       address: string;
       privateKey: string;

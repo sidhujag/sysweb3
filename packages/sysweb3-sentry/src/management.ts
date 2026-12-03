@@ -49,6 +49,7 @@ import {
 } from './p2mr.js';
 import {
   checkP2MRActivation,
+  checkPaymentPayoutKey,
   reviewFunding,
   serializePQRecord,
 } from './review.js';
@@ -366,6 +367,19 @@ function reviewManagement(
     proTxHash = p.proTxHash;
     const candidate = p.candidate;
     const recordBytes = serializePQRecord(candidate, true);
+    checkPaymentPayoutKey(
+      context.chain.genesisHash,
+      candidate.publicKey,
+      node.payoutScript,
+      node.operatorPayoutScript
+    );
+    if (p.ownerAuthority === P2MR_OWNER_AUTHORITY && !ownerDraft)
+      checkPaymentPayoutKey(
+        context.chain.genesisHash,
+        hex(p.pqOwnerOpening),
+        node.payoutScript,
+        node.operatorPayoutScript
+      );
     checkRegisteredCollateral(context, p);
     const prior = node.pqRecord;
     const candidateChild = fromHex(candidate.childKeyCommitmentHex);
@@ -872,6 +886,22 @@ function reviewManagement(
             'Owner, delegate and payout addresses must be separate'
           );
         const operator = node.pqRecord?.publicKey;
+        if (
+          operator &&
+          (nonzero(p.pqOwnerCommitment) || nonzero(p.pqVotingCommitment))
+        )
+          checkPaymentPayoutKey(
+            context.chain.genesisHash,
+            operator,
+            hex(p.payoutScript)
+          );
+        if (node.pqOwnerRecord && !ownerDraft)
+          checkPaymentPayoutKey(
+            context.chain.genesisHash,
+            hex(p.pqOwnerOpening),
+            hex(p.payoutScript),
+            node.operatorPayoutScript
+          );
         if (
           operator &&
           (sentryP2MRRoot(context.chain.genesisHash, 'owner', operator) ===

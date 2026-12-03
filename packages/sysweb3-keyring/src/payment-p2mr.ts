@@ -1,0 +1,184 @@
+import { INetworkType } from '@sidhujag/sysweb3-network';
+import { findUtxoCoinByRegistration } from '@sidhujag/sysweb3-network/cjs/coin-utils.js';
+import {
+  decodeP2MRPaymentBackup,
+  generateP2MRPaymentBackup,
+  p2mrPaymentBackupFromSeed,
+  paymentP2MRBackupPublicKey,
+  paymentP2MRKeyCommitment,
+  paymentP2MRLeafHash,
+  paymentP2MRRoot,
+  sentryColdKeyCommitment,
+  sentryP2MRAddress,
+  sentryP2MRRoot,
+  signP2MRPaymentDigest,
+} from '@sidhujag/sysweb3-sentry/p2mr';
+import { getSentryRegistrationColdKeyCommitment } from '@sidhujag/sysweb3-sentry/registration';
+import { Psbt, Transaction } from 'bitcoinjs-lib';
+import { Buffer } from 'buffer';
+import { serializeWitness } from './utils/witness';
+
+import type { INetwork } from '@sidhujag/sysweb3-network';
+
+/** Bind a network-independent Core payment backup to exactly one selected chain. */
+export function paymentP2MRNetwork(network: INetwork): {
+  genesisHash: string;
+  hrp: string;
+} {
+  if (
+    network.kind !== INetworkType.Syscoin ||
+    !(
+      (network.chainId === 57 && network.slip44 === 57) ||
+      (network.chainId === 5700 && network.slip44 === 1)
+    )
+  )
+    throw new Error('P2MR payment keys require a supported Syscoin network');
+  const coin = findUtxoCoinByRegistration(network);
+  if (!coin?.hashGenesisBlock || !coin.bech32Prefix)
+    throw new Error('P2MR payment network parameters unavailable');
+  return { genesisHash: coin.hashGenesisBlock, hrp: coin.bech32Prefix };
+}
+
+export function paymentAddressForPublicKey(genesisHash: string, hrp: string, publicKey: string): string {
+  return sentryP2MRAddress(paymentP2MRRoot(genesisHash, publicKey), hrp);
+}
+
+export async function previewP2MRPaymentBackup(
+  encoded: string,
+  network: INetwork
+): Promise<{ address: string; paymentCommitment: string; publicKey: string }> {
+  const { genesisHash, hrp } = paymentP2MRNetwork(network);
+  const { publicKey } = await decodeP2MRPaymentBackup(encoded);
+  return {
+    address: paymentAddressForPublicKey(genesisHash, hrp, publicKey),
+    paymentCommitment: paymentP2MRKeyCommitment(genesisHash, publicKey),
+    publicKey,
+  };
+}
+
+export { generateP2MRPaymentBackup, p2mrPaymentBackupFromSeed };
+
+export type SignP2MRPayment = (
+  secretKey: string,
+  digest: string,
+  assertCurrent: () => void
+) => Promise<string>;
+
+/** Sign only inputs for the selected payment address, using verified full parents. */
+export async function signP2MRPaymentPsbt(
+  psbt: Psbt,
+  encodedBackup: string,
+  network: INetwork,
+  accountAddress: string,
+  signLocally?: SignP2MRPayment,
+  assertCurrent: () => void = () => undefined
+): Promise<Psbt> {
+  const { genesisHash, hrp } = paymentP2MRNetwork(network);
+  assertCurrent();
+  const publicKey = paymentP2MRBackupPublicKey(encodedBackup);
+  const derivedAddress = paymentAddressForPublicKey(genesisHash, hrp, publicKey);
+  if (accountAddress !== derivedAddress)
+    throw new Error('P2MR payment account does not match the selected network');
+  const approvedScript = Buffer.from(
+    `5220${paymentP2MRRoot(genesisHash, publicKey)}`,
+    'hex'
+  );
+  const unsigned = Transaction.fromBuffer(
+    Buffer.from(psbt.data.globalMap.unsignedTx.toBuffer())
+  );
+  if (unsigned.ins.length !== psbt.data.inputs.length || !unsigned.ins.length)
+    throw new Error('Invalid P2MR payment PSBT');
+
+  if (unsigned.version === 80) {
+    const reusedCold = Buffer.from(
+      '5220' + sentryP2MRRoot(genesisHash, 'collateral', publicKey),
+      'hex'
+    );
+    if (
+      unsigned.outs.some((output) =>
+        Buffer.from(output.script).equals(reusedCold)
+      ) ||
+      getSentryRegistrationColdKeyCommitment(unsigned.toHex(), genesisHash) ===
+        sentryColdKeyCommitment(genesisHash, publicKey)
+    )
+      throw new Error(
+        'Registration collateral cannot reuse its funding payment key'
+      );
+  }
+
+  const prevouts = psbt.data.inputs.map((input, index) => {
+    if (!input.nonWitnessUtxo)
+      throw new Error(
+        `P2MR input ${index} requires its complete previous transaction`
+      );
+    const previous = Transaction.fromBuffer(Buffer.from(input.nonWitnessUtxo));
+    const outpoint = unsigned.ins[index]!;
+    if (!Buffer.from(previous.getHash()).equals(Buffer.from(outpoint.hash)))
+      throw new Error(`P2MR input ${index} previous transaction mismatch`);
+    const output = previous.outs[outpoint.index];
+    if (!output)
+      throw new Error(`P2MR input ${index} previous output is missing`);
+    if (
+      input.witnessUtxo &&
+      (input.witnessUtxo.value !== output.value ||
+        !Buffer.from(input.witnessUtxo.script).equals(
+          Buffer.from(output.script)
+        ))
+    )
+      throw new Error(
+        `P2MR input ${index} witness data conflicts with its parent`
+      );
+    return output;
+  });
+  const scripts = prevouts.map((output) => output.script);
+  const amounts = prevouts.map((output) => output.value);
+  const leafHash = Buffer.from(
+    paymentP2MRLeafHash(genesisHash, publicKey),
+    'hex'
+  );
+  const approvedPsbt = psbt.toBuffer();
+  const witnesses = new Map<number, Buffer>();
+  for (const [index, input] of psbt.data.inputs.entries()) {
+    if (input.finalScriptSig || input.finalScriptWitness) continue;
+    if (!Buffer.from(scripts[index]!).equals(approvedScript)) continue;
+    if (
+      input.sighashType !== undefined &&
+      input.sighashType !== Transaction.SIGHASH_DEFAULT
+    )
+      throw new Error('P2MR payment requires SIGHASH_DEFAULT');
+    const digest = unsigned.hashForWitnessV1(
+      index,
+      scripts,
+      amounts,
+      Transaction.SIGHASH_DEFAULT,
+      leafHash
+    );
+    const opening = await signP2MRPaymentDigest(
+      encodedBackup,
+      genesisHash,
+      Buffer.from(digest).toString('hex'),
+      hrp,
+      signLocally && ((secret, hash) => {
+        assertCurrent();
+        return signLocally(secret, hash, assertCurrent);
+      })
+    );
+    assertCurrent();
+    if (
+      opening.address !== derivedAddress ||
+      opening.leafHash !== leafHash.toString('hex')
+    )
+      throw new Error('P2MR signer returned an unexpected payment key');
+    witnesses.set(index, serializeWitness(
+      opening.witness.map((item) => Buffer.from(item, 'hex'))
+    ));
+  }
+  if (!witnesses.size)
+    throw new Error('PSBT has no unsigned input for this P2MR account');
+  assertCurrent();
+  if (!Buffer.from(approvedPsbt).equals(Buffer.from(psbt.toBuffer())))
+    throw new Error('P2MR payment PSBT changed during signing');
+  for (const [index, finalScriptWitness] of witnesses)
+    psbt.updateInput(index, { finalScriptWitness });
+  return psbt;
+}

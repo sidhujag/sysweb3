@@ -1,6 +1,7 @@
 import {
   MAX_MONEY,
-  MAX_TX_BYTES,
+  MAX_STANDARD_TX_WEIGHT,
+  MAX_STRIPPED_TX_BYTES,
   Reader,
   amount,
   concat,
@@ -16,6 +17,7 @@ import {
   uint,
   vector,
 } from './bytes.js';
+import { paymentP2MRRoot } from './p2mr.js';
 import { readHistoricalOutputs } from './historical-outputs.js';
 import {
   type ServicePayload,
@@ -47,6 +49,18 @@ function validateChain(value: unknown): SentryChain {
   return { genesisHash, era: chain.era };
 }
 
+export function checkPaymentPayoutKey(
+  genesisHash: string,
+  publicKey: string,
+  ...scripts: string[]
+): void {
+  if (scripts.some((script) => /^5220[0-9a-f]{64}$/i.test(script))) {
+    const exposedPayout = '5220' + paymentP2MRRoot(genesisHash, publicKey);
+    if (scripts.some((script) => script.toLowerCase() === exposedPayout))
+      fail('KEY_REUSE', 'A payment payout cannot use an exposed authority key');
+  }
+}
+
 export function checkP2MRActivation(
   scriptHex: string,
   context: { allowOwnerPreparation?: boolean },
@@ -74,7 +88,14 @@ export function validateSentryOperationRequest(
   if (request.version !== 1 || request.operation !== 'updateService')
     fail('UNSUPPORTED_OPERATION', 'Unsupported Sentry request');
   const chain = validateChain(request.chain);
-  const transactionHex = hex(fromHex(request.transactionHex, 'transaction'));
+  const transactionHex = hex(
+    fromHex(
+      request.transactionHex,
+      'transaction',
+      undefined,
+      MAX_STANDARD_TX_WEIGHT
+    )
+  );
   const tx = decodeSentryTransaction(transactionHex);
   const { payload } = locateServicePayload(tx);
   if (payload.version !== (chain.era === 'pq-v4' ? 4 : 3))
@@ -262,7 +283,7 @@ export function reviewFunding(
     (size, raw) => size + (typeof raw === 'string' ? raw.length : Infinity),
     0
   );
-  if (totalRawLength > 256 * MAX_TX_BYTES * 2)
+  if (totalRawLength > 256 * MAX_STRIPPED_TX_BYTES * 2)
     fail(
       'INVALID_FUNDING',
       'Funding transaction data exceeds the wallet limit'
@@ -347,6 +368,12 @@ export function reviewSentryOperation(
   if (payload.proTxHash !== context.node.proTxHash.toLowerCase())
     fail('NODE_MISMATCH', 'Payload targets a different registered node');
   const payout = hex(payload.payoutScript);
+  if (payload.version === 4)
+    checkPaymentPayoutKey(
+      context.chain.genesisHash,
+      context.node.operatorPublicKey,
+      payout
+    );
   if (payout !== context.node.operatorPayoutScript.toLowerCase())
     checkP2MRActivation(payout, context, 'payout');
   const fee = reviewFunding(request, context);

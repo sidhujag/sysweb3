@@ -532,11 +532,13 @@ describe('explicit native sweep quotes', () => {
     );
   });
 
-  it('fails closed when an individual input exceeds the existing builder numeric limit', async () => {
+  it('keeps an individual witness input above Number.MAX_SAFE_INTEGER exact', async () => {
     fetchUtxos.mockResolvedValue([utxo('9007199254740993')]);
-    await expect(
-      sdk.getEstimateSysTransactionFee(request, ownedUtxoTestRead())
-    ).rejects.toMatchObject({ error: true });
+    const quote = await sdk.getEstimateSysTransactionFee(request, ownedUtxoTestRead());
+    const psbt = PsbtUtils.fromPali(quote.psbt, { slip44: 1, currency: 'TSYS' });
+    expect(psbt.data.inputs[0].witnessUtxo?.value).toBe(9007199254740993n);
+    expect(psbt.txOutputs[0].value).toBe(9007199254740767n);
+    expect(quote.recipientAmount).toBe('90071992.54740767');
   });
 
   it('rejects a quote fee inconsistent with the returned recipient value', async () => {
