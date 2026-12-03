@@ -1,0 +1,282 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import {
+  boundCollateralP2MRRoot,
+  boundCollateralSpendLeaf,
+  sentryColdKeyCommitment,
+  sentryBootstrapOwnerAnchor,
+  deriveSentryOwnerKey,
+  sentryP2MRRoot,
+  sentryCollateralRootFromCommitment,
+  buildSentryRegistration,
+  decodeSentryTransaction,
+  isSentryOwnerDraft,
+  bindSentryOwnerDraft,
+  reviewSentryOwnerDraft,
+  reviewSentryManagementOperation,
+  signSentryManagementOperation,
+  verifySentryManagementOperation,
+  matchesSentryManagementIntent,
+} from '../dist/index.js';
+import { encodeTransaction } from '../dist/codec.js';
+import { GENESIS, PAYOUT, previousTransaction } from './fixture.mjs';
+
+const chain = { genesisHash: GENESIS, era: 'pq-v4' };
+const network = { bech32Hrp: 'tsys', pubKeyHash: 65, scriptHash: 196 };
+const funding = previousTransaction();
+const inputs = [{ txid: decodeSentryTransaction(funding).txid, vout: 0 }];
+const base = {
+  chain,
+  inputs,
+  outputs: [{ valueSatoshis: '998000', scriptHex: PAYOUT }],
+  service: '127.0.0.1:18367',
+  payoutScript: PAYOUT,
+  operatorRewardBasisPoints: 0,
+  pqVotingCommitment: '7a'.repeat(32),
+};
+const ctx = {
+  chain,
+  network,
+  previousTransactions: [funding],
+  maxFeeSatoshis: '10000',
+  allowOwnerPreparation: true,
+};
+const reverse = (h) => Buffer.from(h, 'hex').reverse().toString('hex');
+const cold = sentryColdKeyCommitment(GENESIS, 'a8'.repeat(32));
+
+test('bound cold leaf matches the independent TapLeaf/TapBranch vector', () => {
+  const args = [
+    '00'.repeat(31) + '01',
+    reverse('014e0b119da6628916449fab765f9416ddf818527225f4e95cd8221d1597baaa'),
+    '202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f',
+  ];
+  assert.equal(boundCollateralSpendLeaf(...args).length, 101);
+  assert.equal(
+    boundCollateralP2MRRoot(...args),
+    '61bd359d51576840b967ccbfb494be1cf71b5be7e2d8baf61d25b9478d4fd37f'
+  );
+});
+test('blinded external registration signs the actual reviewed transaction and preserves the external coin', async () => {
+  const master = '23'.repeat(32) + reverse(GENESIS);
+  const owner = await deriveSentryOwnerKey(master);
+  const bootstrap = sentryP2MRRoot(GENESIS, 'owner', owner.publicKey);
+  const external = previousTransaction(
+    '5220' + boundCollateralP2MRRoot(GENESIS, cold, bootstrap)
+  );
+  const outpoint = { txid: decodeSentryTransaction(external).txid, vout: 0 };
+  const context = {
+    ...ctx,
+    registration: {
+      collateralVout: 0,
+      collateralTransactionHex: external,
+      requiredCollateralSatoshis: '1000000',
+    },
+  };
+  const draft = buildSentryRegistration({
+    ...base,
+    collateralOutpoint: outpoint,
+    boundCollateral: { coldKeyCommitment: cold, bootstrapOwnerRoot: bootstrap },
+  });
+  assert.equal(isSentryOwnerDraft(draft), true);
+  assert.equal(
+    reviewSentryOwnerDraft(draft, context).authorizations[0].keyIdentity,
+    bootstrap
+  );
+  assert.equal(draft.transactionHex.includes(owner.publicKey), false);
+  const nonce = '11'.repeat(31) + '23';
+  const anchor = sentryBootstrapOwnerAnchor(outpoint);
+  const dh = (b) =>
+    createHash('sha256')
+      .update(createHash('sha256').update(b).digest())
+      .digest();
+  assert.equal(
+    anchor,
+    dh(Buffer.from(reverse(outpoint.txid) + '00000000', 'hex'))
+      .reverse()
+      .toString('hex')
+  );
+  const live = await deriveSentryOwnerKey(master, {
+    proTxHash: anchor,
+    keyVersion: 1,
+    nonce,
+  });
+  const root = sentryP2MRRoot(GENESIS, 'owner', live.publicKey);
+  const fields = {
+    pqOwnerOpening: owner.publicKey,
+    pqOwnerCommitment: root,
+    pqOwnerDerivationNonce: nonce,
+  };
+  assert.throws(
+    () =>
+      bindSentryOwnerDraft(draft, context, {
+        ...fields,
+        pqOwnerCommitment: bootstrap,
+      }),
+    /separate/
+  );
+  assert.throws(
+    () =>
+      reviewSentryOwnerDraft(
+        { ...draft, bootstrapOwnerRoot: 'ad'.repeat(32) },
+        context
+      ),
+    /collateral/
+  );
+  const req = bindSentryOwnerDraft(draft, context, fields),
+    result = await signSentryManagementOperation(req, context, owner, 'owner');
+  const signed = { ...req, transactionHex: result.transactionHex };
+  assert.equal(result.complete, true);
+  assert.equal(await verifySentryManagementOperation(signed, context), true);
+  assert.equal(matchesSentryManagementIntent(draft, signed), true);
+  const tx = decodeSentryTransaction(signed.transactionHex);
+  for (const change of [
+    (t) => t.lockTime++,
+    (t) => t.inputs[0].sequence--,
+    (t) => (t.outputs[0].valueSatoshis = '997999'),
+    (t) => t.outputs.reverse(),
+  ]) {
+    const modified = structuredClone(tx);
+    change(modified);
+    const wrong = {
+      ...signed,
+      transactionHex: Buffer.from(encodeTransaction(modified)).toString('hex'),
+    };
+    assert.equal(matchesSentryManagementIntent(draft, wrong), false);
+    assert.equal(await verifySentryManagementOperation(wrong, context), false);
+  }
+});
+test('selected registration funding binds the named input and a separate committed cold output', () => {
+  const pay = previousTransaction(
+    '5220' + sentryP2MRRoot(GENESIS, 'payment', '12'.repeat(32))
+  );
+  const selected = { txid: decodeSentryTransaction(pay).txid, vout: 0 };
+  const target =
+    '5220' + sentryCollateralRootFromCommitment(GENESIS, reverse(cold));
+  const args = {
+    ...base,
+    inputs: [selected],
+    fundingOutpoint: selected,
+    fundingCollateralKeyCommitment: cold,
+    collateralOutpoint: { txid: '00'.repeat(32), vout: 0 },
+    pqOwnerCommitment: '0a'.repeat(32),
+    outputs: [{ valueSatoshis: '998000', scriptHex: target }],
+  };
+  const context = {
+    ...ctx,
+    approvedCollateralScript: target,
+    previousTransactions: [pay],
+    registration: { collateralVout: 0, requiredCollateralSatoshis: '998000' },
+  };
+  const unset = buildSentryRegistration({...args,service:'0'});
+  assert.equal(reviewSentryManagementOperation(unset,context).fields.service,'::');
+  assert.throws(()=>buildSentryRegistration({...args,service:'127.0.0.1:0'}),/service port/);
+  const req = buildSentryRegistration(args);
+  assert.equal(
+    reviewSentryManagementOperation(req, context).fields
+      .selectedFundingOutpoint,
+    selected.txid + ':0'
+  );
+  assert.throws(
+    () => buildSentryRegistration({ ...args, inputs }),
+    /selected funding output/
+  );
+  assert.throws(
+    () =>
+      buildSentryRegistration({
+        ...args,
+        fundingCollateralKeyCommitment: undefined,
+      }),
+    /cold commitment/
+  );
+  assert.throws(
+    () =>
+      reviewSentryManagementOperation(
+        { ...req, fundingCollateralKeyCommitment: '18'.repeat(32) },
+        context
+      ),
+    /cold collateral/
+  );
+});
+test('verified Core bound key backup retains the bootstrap root and produces the cold spend witness', async () => {
+  const {
+    boundCollateralDescriptorFromBackup,
+    signBoundCollateralSpendDigest,
+    verifyP2MRLeafSignature,
+  } = await import('../dist/index.js');
+  const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
+  const key = slh_dsa_shake_128s.keygen(new Uint8Array(48).fill(5));
+  const bootstrapOwnerRoot = '03'.repeat(32);
+  const bytes = Buffer.concat([
+    Buffer.from('5350514b010104', 'hex'),
+    key.publicKey,
+    key.secretKey,
+    Buffer.from(bootstrapOwnerRoot, 'hex'),
+  ]);
+  const checksum = createHash('sha256')
+    .update(createHash('sha256').update(bytes).digest())
+    .digest()
+    .subarray(0, 4);
+  const backup =
+    'syspqkey1:' + Buffer.concat([bytes, checksum]).toString('hex');
+  const desc = await boundCollateralDescriptorFromBackup(
+    backup,
+    GENESIS,
+    'tsys'
+  );
+  assert.equal(desc.bootstrapOwnerRoot, bootstrapOwnerRoot);
+  const digest = '10'.repeat(32);
+  const { witness } = await signBoundCollateralSpendDigest(
+    backup,
+    GENESIS,
+    'tsys',
+    digest,
+    desc.address
+  );
+  assert.deepEqual(
+    witness.map((i) => i.length / 2),
+    [7856, 32, 101, 33]
+  );
+  assert.equal(
+    await verifyP2MRLeafSignature(
+      194,
+      key.publicKey,
+      Buffer.from(digest, 'hex'),
+      Buffer.from(witness[0], 'hex'),
+      Buffer.from('SYS_P2MR_SLH128S_SPEND_V1')
+    ),
+    true
+  );
+  await assert.rejects(
+    signBoundCollateralSpendDigest(
+      backup,
+      GENESIS,
+      'sys',
+      digest,
+      desc.address
+    ),
+    /does not match/
+  );
+  await assert.rejects(
+    boundCollateralDescriptorFromBackup(
+      backup.replace('5350514b010104', '5350514b010108'),
+      GENESIS,
+      'tsys'
+    ),
+    /Invalid/
+  );
+});
+
+test('the mined Core registration has the same whole-transaction digest and verifies', async () => {
+  const {readFileSync}=await import('node:fs');
+  const fixture=JSON.parse(readFileSync(new URL('./fixtures/bound-registration-core.json',import.meta.url)));
+  const chain={genesisHash:fixture.genesisHash,era:'pq-v4'};
+  const request={version:1,operation:'register',chain,transactionHex:fixture.signedHex};
+  const context={chain,network:{bech32Hrp:'bcrt',pubKeyHash:111,scriptHash:196},previousTransactions:fixture.previousTransactions,
+    allowOwnerPreparation:true,maxFeeSatoshis:'166020', registration:{collateralVout:fixture.collateralVout,collateralTransactionHex:fixture.collateralParentHex,
+      requiredCollateralSatoshis:fixture.requiredCollateralSatoshis}};
+  const review=reviewSentryManagementOperation(request,context);
+  assert.equal(reverse(review.authorizations[0].digest),fixture.authorizationHash);
+  assert.equal(review.fields.service, '::');
+  assert.equal(await verifySentryManagementOperation(request,context),true);
+});

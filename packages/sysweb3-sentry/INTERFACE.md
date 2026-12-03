@@ -277,3 +277,10 @@ root, activation height and vote.
 `voteSig` encodes the 7,963-byte funding-voter envelope. Its first two bytes identify format
 1 and funding-voter authority 1. The P2MR leaf version precedes the public
 key. A legacy response uses a 65-byte compact signature.
+
+
+### Registering previously funded PQ collateral
+
+The cold custodian generates a bound collateral address in Core and supplies the public cold key commitment and bootstrap owner root. The bootstrap wallet reviews the confirmed output, signs the exact registration transaction and installs a fresh live owner key. It keeps its owner master for later management. Registration leaves the collateral unspent. Only the cold wallet can spend it. The SDK exposes `boundCollateralDescriptorFromBackup` and `signBoundCollateralSpendDigest` for a custodian implementing the cold spending path. Pali uses its owner master and ordinary P2MR payment account for registration approvals and fees.
+
+For internal registration with a preselected ordinary P2MR payment coin, include `fundingOutpoint` and the destination `fundingCollateralKeyCommitment` in the request. The transaction consumes that coin and creates a separate cold collateral output. All cold commitments use Core RPC display order; owner roots use raw 32-byte witness-program order.

@@ -383,6 +383,11 @@ test('PQ funding binds the registered voting leaf, anchor, key generation and pr
     () => reviewSentryGovernanceVote(r, missingOwner),
     /owner commitment/
   );
+  const {sentryColdKeyCommitment}=await import('../dist/p2mr.js');
+  const coldVote=structuredClone(c);
+  coldVote.nodes[0].boundCollateral={coldKeyCommitment:sentryColdKeyCommitment(c.chain.genesisHash, signer.publicKey),bootstrapOwnerRoot:'6b'.repeat(32)};
+  await assert.rejects(signSentryGovernanceVote(r,coldVote,registered.proTxHash,signer),/bound cold collateral/);
+  assert.equal(await verifySentryGovernanceVote(r,coldVote,result),false);
   const envelope = Buffer.from(result.voteSig, 'base64');
   // Syscoin Core native output from generate-pq-funding-vector.cpp.
   assert.equal(

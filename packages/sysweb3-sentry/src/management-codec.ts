@@ -51,6 +51,11 @@ import type {
   SentryNetworkEncoding,
 } from './management-types.js';
 
+// Core represents an unconfigured registration endpoint with an all-zero CService.
+function registrationService(bytes: Uint8Array): ServiceAddress {
+  return nonzero(bytes) ? serviceFromBytes(bytes) : {bytes, text:'::', network:2, address:bytes.subarray(0,16), port:0};
+}
+
 interface BasePayload {
   kind: SentryManagementRequest['operation'];
   version: 1 | 2 | 3;
@@ -60,6 +65,11 @@ interface BasePayload {
 }
 export interface RegistrationPayload extends BasePayload {
   kind: 'register';
+  boundCollateral?: {
+    coldKeyCommitment: Uint8Array;
+    opening: Uint8Array;
+    nonce: Uint8Array;
+  };
   collateralTxid: string;
   collateralVout: number;
   service: ServiceAddress;
@@ -151,7 +161,7 @@ export function managementPayloadBytes(
     return concat(
       version,
       integerBytes(0, 2),
-      integerBytes(0, 2),
+      integerBytes(p.boundCollateral ? 1 : 0, 2),
       fromHex(p.collateralTxid, 'collateral txid', 32).reverse(),
       integerBytes(p.collateralVout, 4),
       p.service.bytes,
@@ -162,6 +172,13 @@ export function managementPayloadBytes(
       vector(p.payoutScript),
       p.inputsHash,
       ...(p.version === 3 ? [p.pqVotingCommitment, p.pqOwnerCommitment] : []),
+      ...(p.boundCollateral
+        ? [
+            p.boundCollateral.coldKeyCommitment,
+            p.boundCollateral.opening,
+            p.boundCollateral.nonce,
+          ]
+        : []),
       signatures
     );
   if (p.kind === 'updateRegistrar')
@@ -315,13 +332,15 @@ export function managementPayload(
       primarySignature,
     };
   } else if (kind === 'register') {
-    if (r.number(2) !== 0 || r.number(2) !== 0)
+    const type = r.number(2),
+      mode = r.number(2);
+    if (type !== 0 || (mode !== 0 && !(version === 3 && mode === 1)))
       fail('INVALID_PAYLOAD', 'Unknown node type or mode');
     const collateralTxid = displayHash(r.read(32));
     const internal = !nonzero(fromHex(collateralTxid));
     const collateralVout = r.number(4),
-      service = serviceFromBytes(r.read(18));
-    if (service.network !== 1)
+      service = registrationService(r.read(18));
+    if (service.port !== 0 && service.network !== 1)
       fail('UNSUPPORTED_SERVICE', 'Current Core requires IPv4');
     const ownerKeyId = r.read(20),
       operatorPublicKey = version === 2 ? r.read(48) : empty,
@@ -331,24 +350,48 @@ export function managementPayload(
       inputsHash = r.read(32);
     const pqVotingCommitment = version === 3 ? r.read(32) : empty,
       pqOwnerCommitment = version === 3 ? r.read(32) : empty;
-    const primarySignature = r.vector(65);
+    const boundCollateral =
+      mode === 1
+        ? {
+            coldKeyCommitment: r.read(32),
+            opening: r.read(32),
+            nonce: r.read(32),
+          }
+        : undefined;
+    const primarySignature = r.vector(boundCollateral ? PQ_SIGNATURE_SIZE : 65);
+    if (
+      boundCollateral &&
+      (internal ||
+        !nonzero(boundCollateral.coldKeyCommitment) ||
+        nonzero(ownerKeyId) ||
+        nonzero(votingKeyId) ||
+        (ownerDraft
+          ? nonzero(boundCollateral.opening) ||
+            nonzero(boundCollateral.nonce) ||
+            nonzero(pqOwnerCommitment)
+          : !nonzero(boundCollateral.opening) ||
+            !nonzero(boundCollateral.nonce)))
+    )
+      fail('INVALID_PAYLOAD', 'Invalid bound collateral bootstrap fields');
     const ownerProof = empty;
     if (
       reward > 10000 ||
-      primarySignature.length !== (internal ? 0 : 65) ||
+      primarySignature.length !==
+        (boundCollateral ? PQ_SIGNATURE_SIZE : internal ? 0 : 65) ||
       (version === 2 &&
         (!nonzero(operatorPublicKey) ||
           !nonzero(ownerKeyId) ||
           !nonzero(votingKeyId))) ||
       (version === 3 &&
         (!nonzero(pqVotingCommitment) ||
-          !nonzero(pqOwnerCommitment) ||
+          (!(boundCollateral && ownerDraft) && !nonzero(pqOwnerCommitment)) ||
           hex(pqVotingCommitment) === hex(pqOwnerCommitment)))
     )
       fail('INVALID_PAYLOAD', 'Invalid registration keys or reward');
     payload = {
       kind,
       version,
+      boundCollateral,
       collateralTxid,
       collateralVout,
       service,
@@ -435,9 +478,10 @@ export function managementPayload(
   r.end();
   if (
     ownerDraft &&
-    (!isEnrolledOwnerPayload(payload) ||
-      nonzero(payload.pqOwnerOpening) ||
-      nonzero(payload.pqOwnerDerivationNonce) ||
+    ((!(payload.kind === 'register' && payload.boundCollateral) &&
+      (!isEnrolledOwnerPayload(payload) ||
+        nonzero(payload.pqOwnerOpening) ||
+        nonzero(payload.pqOwnerDerivationNonce))) ||
       nonzero(payload.primarySignature) ||
       nonzero(payload.ownerProof) ||
       tx.inputs.some((input) => input.scriptHex || input.witness.length))
@@ -499,7 +543,15 @@ function validateManagement(
 ): SentryManagementRequest {
   const v = object(
     value,
-    ['version', 'operation', 'chain', 'transactionHex'],
+    [
+      'version',
+      'operation',
+      'chain',
+      'transactionHex',
+      'bootstrapOwnerRoot',
+      'fundingOutpoint',
+      'fundingCollateralKeyCommitment',
+    ],
     'management request'
   );
   if (
@@ -535,7 +587,84 @@ function validateManagement(
     )
   )
     fail('ERA_MISMATCH', 'Payload does not match the active management era');
-  return { version: 1, operation, chain, transactionHex };
+  let bootstrapOwnerRoot: string | undefined;
+  if (v.bootstrapOwnerRoot !== undefined) {
+    if (payload.kind !== 'register' || !payload.boundCollateral)
+      fail(
+        'INVALID_REQUEST',
+        'A bootstrap owner descriptor requires bound registration'
+      );
+    bootstrapOwnerRoot = hex(
+      fromHex(v.bootstrapOwnerRoot, 'bootstrap owner root', 32)
+    );
+    if (!nonzero(fromHex(bootstrapOwnerRoot)))
+      fail('INVALID_KEY', 'Empty bootstrap owner root');
+  }
+  if (
+    payload.kind === 'register' &&
+    payload.boundCollateral &&
+    ownerDraft &&
+    !bootstrapOwnerRoot
+  )
+    fail(
+      'INVALID_OWNER_DRAFT',
+      'Bound registration requires its bootstrap owner descriptor'
+    );
+  let fundingOutpoint: SentryManagementRequest['fundingOutpoint'];
+  if (
+    (v.fundingOutpoint === undefined) !==
+    (v.fundingCollateralKeyCommitment === undefined)
+  )
+    fail(
+      'INVALID_REQUEST',
+      'The selected funding input requires its destination cold commitment'
+    );
+  if (v.fundingOutpoint !== undefined) {
+    if (
+      payload.kind !== 'register' ||
+      payload.version !== 3 ||
+      nonzero(fromHex(payload.collateralTxid))
+    )
+      fail(
+        'INVALID_REQUEST',
+        'Selected funding requires internal PQ registration'
+      );
+    const input = object(
+      v.fundingOutpoint,
+      ['txid', 'vout'],
+      'selected funding outpoint'
+    );
+    fundingOutpoint = {
+      txid: displayHash(hashBytes(input.txid)),
+      vout: uint(input.vout, 32, 'selected funding vout'),
+    };
+    const { txid, vout } = fundingOutpoint;
+    if (
+      !decodeSentryTransaction(transactionHex).inputs.some(
+        (i) => i.txid === txid && i.vout === vout
+      )
+    )
+      fail(
+        'INPUTS_MISMATCH',
+        'Registration does not consume the selected funding output'
+      );
+  }
+  return {
+    version: 1,
+    operation,
+    chain,
+    transactionHex,
+    ...(bootstrapOwnerRoot && { bootstrapOwnerRoot }),
+    ...(fundingOutpoint && {
+      fundingOutpoint,
+      fundingCollateralKeyCommitment: displayHash(
+        hashBytes(
+          v.fundingCollateralKeyCommitment,
+          'funding collateral key commitment'
+        )
+      ),
+    }),
+  };
 }
 
 function fund(
@@ -543,7 +672,11 @@ function fund(
   chain: SentryChain,
   inputs: SentryTxInput[],
   outputs: SentryTxOutput[],
-  lockTime = 0
+  lockTime = 0,
+  hints?: Pick<
+    SentryManagementRequest,
+    'bootstrapOwnerRoot' | 'fundingOutpoint' | 'fundingCollateralKeyCommitment'
+  >
 ): SentryManagementRequest {
   if (!inputs.length || inputs.length > 256 || outputs.length > 255)
     fail('LIMIT', 'Invalid funding size');
@@ -576,6 +709,7 @@ function fund(
     version: 1 as const,
     operation: p.kind,
     chain,
+    ...hints,
     transactionHex: hex(
       encodeTransaction({
         version: MANAGEMENT_TX_VERSION[p.kind],
@@ -585,7 +719,8 @@ function fund(
       })
     ),
   };
-  return isEnrolledOwnerPayload(p) && !nonzero(p.pqOwnerOpening)
+  return (p.kind === 'register' && p.boundCollateral) ||
+    (isEnrolledOwnerPayload(p) && !nonzero(p.pqOwnerOpening))
     ? validateSentryOwnerDraft(request)
     : validateSentryManagementRequest(request);
 }
@@ -594,16 +729,40 @@ export function buildSentryRegistration(
   o: BuildSentryRegistration
 ): SentryManagementRequest {
   const pq = o.chain.era === 'pq-v4';
+  const bound = o.boundCollateral;
+  if (
+    (o.fundingOutpoint === undefined) !==
+    (o.fundingCollateralKeyCommitment === undefined)
+  )
+    fail(
+      'INVALID_REQUEST',
+      'The selected funding input requires its destination cold commitment'
+    );
+  if (bound && (!pq || o.pqOwnerCommitment !== undefined || o.fundingOutpoint))
+    fail(
+      'INVALID_REQUEST',
+      'Bound registration derives its live owner in the wallet'
+    );
   return fund(
     {
       kind: 'register',
       version: pq ? 3 : 2,
+      boundCollateral: bound
+        ? {
+            coldKeyCommitment: hashBytes(
+              bound.coldKeyCommitment,
+              'cold key commitment'
+            ),
+            opening: new Uint8Array(32),
+            nonce: new Uint8Array(32),
+          }
+        : undefined,
       inputsHash: new Uint8Array(32),
       collateralTxid: hex(
         fromHex(o.collateralOutpoint.txid, 'collateral txid', 32)
       ),
       collateralVout: uint(o.collateralOutpoint.vout, 32, 'collateralVout'),
-      service: parseService(o.service),
+      service: o.service === '0' || o.service === '::' ? registrationService(new Uint8Array(18)) : parseService(o.service),
       ownerKeyId: fromHex(
         o.ownerKeyId ?? (pq ? '00'.repeat(20) : undefined),
         'owner key id',
@@ -618,7 +777,9 @@ export function buildSentryRegistration(
         ? new Uint8Array()
         : fromHex(o.operatorPublicKey, 'operator key', 48),
       pqOwnerCommitment: pq
-        ? fromHex(o.pqOwnerCommitment, 'PQ owner key', 32)
+        ? bound
+          ? new Uint8Array(32)
+          : fromHex(o.pqOwnerCommitment, 'PQ owner key', 32)
         : new Uint8Array(),
       pqVotingCommitment: pq
         ? fromHex(o.pqVotingCommitment, 'PQ voting key', 32)
@@ -626,14 +787,25 @@ export function buildSentryRegistration(
       reward: uint(o.operatorRewardBasisPoints, 16, 'operator reward'),
       payoutScript: fromHex(o.payoutScript),
       primarySignature: new Uint8Array(
-        nonzero(fromHex(o.collateralOutpoint.txid)) ? 65 : 0
+        bound
+          ? PQ_SIGNATURE_SIZE
+          : nonzero(fromHex(o.collateralOutpoint.txid))
+          ? 65
+          : 0
       ),
       ownerProof: new Uint8Array(),
     },
     o.chain,
     o.inputs,
     o.outputs,
-    o.lockTime
+    o.lockTime,
+    {
+      ...(bound && { bootstrapOwnerRoot: bound.bootstrapOwnerRoot }),
+      ...(o.fundingOutpoint && {
+        fundingOutpoint: o.fundingOutpoint,
+        fundingCollateralKeyCommitment: o.fundingCollateralKeyCommitment,
+      }),
+    }
   );
 }
 

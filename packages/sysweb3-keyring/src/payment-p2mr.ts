@@ -9,6 +9,7 @@ import {
   paymentP2MRLeafHash,
   paymentP2MRRoot,
   sentryP2MRAddress,
+  sentryP2MRRoot,
   signP2MRPaymentDigest,
 } from '@sidhujag/sysweb3-sentry/p2mr';
 import { Psbt, Transaction } from 'bitcoinjs-lib';
@@ -85,6 +86,21 @@ export async function signP2MRPaymentPsbt(
   );
   if (unsigned.ins.length !== psbt.data.inputs.length || !unsigned.ins.length)
     throw new Error('Invalid P2MR payment PSBT');
+
+  if (unsigned.version === 80) {
+    const reusedCold = Buffer.from(
+      '5220' + sentryP2MRRoot(genesisHash, 'collateral', publicKey),
+      'hex'
+    );
+    if (
+      unsigned.outs.some((output) =>
+        Buffer.from(output.script).equals(reusedCold)
+      )
+    )
+      throw new Error(
+        'Registration collateral cannot reuse its funding payment key'
+      );
+  }
 
   const prevouts = psbt.data.inputs.map((input, index) => {
     if (!input.nonWitnessUtxo)

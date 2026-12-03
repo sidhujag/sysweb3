@@ -31,6 +31,7 @@ export interface SentryNodeState {
     keyVersion: number;
     activatedHeight: number;
   };
+  boundCollateral?: { coldKeyCommitment: string; bootstrapOwnerRoot: string };
   collateralOutpoint?: { txid: string; vout: number };
 }
 

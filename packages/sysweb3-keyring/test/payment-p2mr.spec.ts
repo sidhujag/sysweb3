@@ -167,3 +167,37 @@ test('worker results require the exact payment transcript and a current signing 
     .rejects.toThrow('locked');
   expect(psbt.data.inputs[0]!.finalScriptWitness).toBeUndefined();
 });
+
+test('registration rejects a cold collateral address derived from the funding key before the signer runs', async () => {
+  const { sentryP2MRRoot } = await import('@sidhujag/sysweb3-sentry/p2mr');
+  const key = await generateP2MRPaymentBackup();
+  const { genesisHash } = paymentP2MRNetwork(network);
+  const address = await previewP2MRPaymentBackup(key.backup, network);
+  const tx = new Transaction();
+  tx.addInput(Buffer.alloc(32), 0xffffffff);
+  tx.addOutput(
+    Buffer.from('5220' + paymentP2MRRoot(genesisHash, key.publicKey), 'hex'),
+    100000n
+  );
+  const psbt = new Psbt();
+  psbt.setVersion(80);
+  psbt.addInput({
+    hash: tx.getHash(),
+    index: 0,
+    nonWitnessUtxo: tx.toBuffer(),
+  });
+  psbt.addOutput({
+    script: Buffer.from(
+      '5220' + sentryP2MRRoot(genesisHash, 'collateral', key.publicKey),
+      'hex'
+    ),
+    value: 90000n,
+  });
+  const signer = jest.fn(async () => {
+    throw new Error('Signer reached');
+  });
+  await expect(
+    signP2MRPaymentPsbt(psbt, key.backup, network, address.address, signer)
+  ).rejects.toThrow('cannot reuse');
+  expect(signer).not.toHaveBeenCalled();
+});
