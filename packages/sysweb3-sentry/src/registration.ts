@@ -1,1 +1,4 @@
-export { getSentryBoundRegistrationColdKeyCommitment } from './management-codec.js';
+export {
+  getSentryBoundRegistrationColdKeyCommitment,
+  getSentryRegistrationColdKeyCommitment,
+} from './management-codec.js';

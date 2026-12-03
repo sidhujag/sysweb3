@@ -29,6 +29,7 @@ export * from './governance.js';
 export {
   buildSentryRegistration,
   getSentryBoundRegistrationColdKeyCommitment,
+  getSentryRegistrationColdKeyCommitment,
   buildSentryRegistrarUpdate,
   buildSentryRevocation,
   buildSentryOperatorUpdate,

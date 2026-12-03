@@ -336,7 +336,10 @@ function reviewManagement(
   const isRollover = p.kind === 'updateRegistrar' && !!p.collateralRollover;
   const fee = reviewFunding(
     request,
-    isRollover ? { ...context, node: undefined } : context
+    isRollover ? { ...context, node: undefined } : context,
+    p.kind === 'register' && p.fundingCollateralKeyCommitment
+      ? tx.outputs[p.collateralVout].scriptHex
+      : undefined
   );
   const authorizations: SentryRequiredAuthorization[] = [],
     fields: Record<string, string> = {};
@@ -772,6 +775,10 @@ function reviewManagement(
         context.network.bech32Hrp
       );
     }
+    if (p.fundingCollateralKeyCommitment)
+      fields.fundingCollateralKeyCommitment = displayHash(
+        p.fundingCollateralKeyCommitment
+      );
     if (request.fundingOutpoint) {
       const prior = findSentryCollateralOutput(
         context.previousTransactions,
@@ -781,24 +788,6 @@ function reviewManagement(
         fail(
           'UNSUPPORTED_FUNDING',
           'Explicit registration funding requires a PAYMENT P2MR input'
-        );
-      if (
-        script === prior.scriptHex ||
-        script !==
-          '5220' +
-            sentryCollateralRootFromCommitment(
-              context.chain.genesisHash,
-              hex(
-                hashBytes(
-                  request.fundingCollateralKeyCommitment,
-                  'destination cold key commitment'
-                )
-              )
-            )
-      )
-        fail(
-          'COLLATERAL_MISMATCH',
-          'Selected funding must create the independently committed cold collateral output'
         );
       fields.selectedFundingOutpoint =
         request.fundingOutpoint.txid + ':' + request.fundingOutpoint.vout;

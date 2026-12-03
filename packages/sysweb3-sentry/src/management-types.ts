@@ -44,8 +44,9 @@ export interface SentryManagementRequest {
   transactionHex: string;
   /** Descriptor hint for a blinded external registration, authenticated against its collateral output. */
   bootstrapOwnerRoot?: string;
-  /** Explicit PAYMENT input selected for an internal funded registration. */
+  /** Cold collateral commitment in Core RPC display order, authenticated against the funded output. */
   fundingCollateralKeyCommitment?: string;
+  /** Explicit PAYMENT input selected for an internal funded registration. */
   fundingOutpoint?: { txid: string; vout: number };
 }
 export interface SentryManagementContext {
