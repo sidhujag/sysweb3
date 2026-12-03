@@ -201,3 +201,88 @@ test('registration rejects a cold collateral address derived from the funding ke
   ).rejects.toThrow('cannot reuse');
   expect(signer).not.toHaveBeenCalled();
 });
+
+test('external registration compares the fee signer with the committed cold key before revealing it', async () => {
+  const {
+    bindSentryOwnerDraft,
+    boundCollateralP2MRRoot,
+    buildSentryRegistration,
+    deriveSentryOwnerKey,
+    sentryColdKeyCommitment,
+    sentryP2MRRoot,
+    signSentryManagementOperation,
+  } = await import('@sidhujag/sysweb3-sentry');
+  const feeKey = await generateP2MRPaymentBackup();
+  const { genesisHash } = paymentP2MRNetwork(network);
+  const chain = { genesisHash, era: 'pq-v4' as const };
+  const feeAccount = await previewP2MRPaymentBackup(feeKey.backup, network);
+  const owner = await deriveSentryOwnerKey(
+    '23'.repeat(32) + Buffer.from(genesisHash, 'hex').reverse().toString('hex')
+  );
+  const bootstrapOwnerRoot = sentryP2MRRoot(genesisHash, 'owner', owner.publicKey);
+  const feeParent = new Transaction();
+  feeParent.addInput(Buffer.alloc(32, 1), 0);
+  const paymentScript = '5220' + paymentP2MRRoot(genesisHash, feeKey.publicKey);
+  feeParent.addOutput(Buffer.from(paymentScript, 'hex'), 100_000n);
+  const payoutScript = '0014' + 'c7'.repeat(20);
+
+  const makeRegistration = async (coldPublicKey: string) => {
+    const coldKeyCommitment = sentryColdKeyCommitment(genesisHash, coldPublicKey);
+    const collateral = new Transaction();
+    collateral.addInput(Buffer.alloc(32, 2), 0);
+    collateral.addOutput(Buffer.from('5220' + boundCollateralP2MRRoot(
+      genesisHash, coldKeyCommitment, bootstrapOwnerRoot
+    ), 'hex'), 1_000_000n);
+    const draft = buildSentryRegistration({
+      chain,
+      inputs: [{ txid: feeParent.getId(), vout: 0 }],
+      outputs: [{ scriptHex: paymentScript, valueSatoshis: '99000' }],
+      collateralOutpoint: { txid: collateral.getId(), vout: 0 },
+      boundCollateral: { coldKeyCommitment, bootstrapOwnerRoot },
+      service: '0',
+      payoutScript,
+      operatorRewardBasisPoints: 0,
+      pqVotingCommitment: '55'.repeat(32),
+    });
+    const context = {
+      chain,
+      network: { bech32Hrp: 'sys', pubKeyHash: 63, scriptHash: 5 },
+      previousTransactions: [feeParent.toHex()],
+      maxFeeSatoshis: '1000',
+      allowOwnerPreparation: true,
+      registration: {
+        collateralTransactionHex: collateral.toHex(),
+        collateralVout: 0,
+        requiredCollateralSatoshis: '1000000',
+      },
+    };
+    const bound = bindSentryOwnerDraft(draft, context, {
+      pqOwnerOpening: owner.publicKey,
+      pqOwnerCommitment: '44'.repeat(32),
+      pqOwnerDerivationNonce: '33'.repeat(32),
+    });
+    const { transactionHex } = await signSentryManagementOperation(bound, context, owner, 'owner');
+    const registration = Transaction.fromHex(transactionHex);
+    const psbt = new Psbt();
+    psbt.setVersion(registration.version);
+    psbt.addInput({
+      hash: feeParent.getHash(),
+      index: 0,
+      sequence: registration.ins[0]!.sequence,
+      nonWitnessUtxo: feeParent.toBuffer(),
+    });
+    registration.outs.forEach(output => psbt.addOutput(output));
+    return psbt;
+  };
+
+  const reused = await makeRegistration(feeKey.publicKey);
+  const signer = jest.fn(async () => { throw new Error('Signer reached'); });
+  await expect(signP2MRPaymentPsbt(reused, feeKey.backup, network, feeAccount.address, signer))
+    .rejects.toThrow('cannot reuse its funding payment key');
+  expect(signer).not.toHaveBeenCalled();
+  expect(reused.data.inputs[0]!.finalScriptWitness).toBeUndefined();
+
+  const separate = await makeRegistration((await generateP2MRPaymentBackup()).publicKey);
+  await signP2MRPaymentPsbt(separate, feeKey.backup, network, feeAccount.address);
+  expect(separate.extractTransaction().ins[0]!.witness).toHaveLength(4);
+}, 120_000);

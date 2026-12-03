@@ -10,6 +10,7 @@ import {
   sentryP2MRRoot,
   sentryCollateralRootFromCommitment,
   buildSentryRegistration,
+  getSentryBoundRegistrationColdKeyCommitment,
   decodeSentryTransaction,
   isSentryOwnerDraft,
   bindSentryOwnerDraft,
@@ -127,6 +128,7 @@ test('blinded external registration signs the actual reviewed transaction and pr
     result = await signSentryManagementOperation(req, context, owner, 'owner');
   const signed = { ...req, transactionHex: result.transactionHex };
   assert.equal(result.complete, true);
+  assert.equal(getSentryBoundRegistrationColdKeyCommitment(signed.transactionHex), cold);
   assert.equal(await verifySentryManagementOperation(signed, context), true);
   assert.equal(matchesSentryManagementIntent(draft, signed), true);
   const tx = decodeSentryTransaction(signed.transactionHex);
@@ -172,6 +174,7 @@ test('selected registration funding binds the named input and a separate committ
   assert.equal(reviewSentryManagementOperation(unset,context).fields.service,'::');
   assert.throws(()=>buildSentryRegistration({...args,service:'127.0.0.1:0'}),/service port/);
   const req = buildSentryRegistration(args);
+  assert.equal(getSentryBoundRegistrationColdKeyCommitment(req.transactionHex), undefined);
   assert.equal(
     reviewSentryManagementOperation(req, context).fields
       .selectedFundingOutpoint,

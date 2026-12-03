@@ -508,6 +508,16 @@ export function managementPayload(
   return { payload, outputIndex };
 }
 
+/** The cold key commitment from the canonical external registration, in Core display order. */
+export function getSentryBoundRegistrationColdKeyCommitment(
+  transactionHex: string
+): string | undefined {
+  const { payload } = managementPayload(transactionHex, 'register');
+  if (payload.kind === 'register' && payload.boundCollateral)
+    return displayHash(payload.boundCollateral.coldKeyCommitment);
+  return undefined;
+}
+
 export function isEnrolledOwnerPayload(
   payload: ManagementPayload
 ): payload is RegistrarPayload | OperatorPayload {

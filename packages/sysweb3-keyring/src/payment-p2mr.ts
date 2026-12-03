@@ -8,6 +8,7 @@ import {
   paymentP2MRKeyCommitment,
   paymentP2MRLeafHash,
   paymentP2MRRoot,
+  sentryColdKeyCommitment,
   sentryP2MRAddress,
   sentryP2MRRoot,
   signP2MRPaymentDigest,
@@ -88,6 +89,9 @@ export async function signP2MRPaymentPsbt(
     throw new Error('Invalid P2MR payment PSBT');
 
   if (unsigned.version === 80) {
+    const { getSentryBoundRegistrationColdKeyCommitment } = await import(
+      '@sidhujag/sysweb3-sentry'
+    );
     const reusedCold = Buffer.from(
       '5220' + sentryP2MRRoot(genesisHash, 'collateral', publicKey),
       'hex'
@@ -95,7 +99,9 @@ export async function signP2MRPaymentPsbt(
     if (
       unsigned.outs.some((output) =>
         Buffer.from(output.script).equals(reusedCold)
-      )
+      ) ||
+      getSentryBoundRegistrationColdKeyCommitment(unsigned.toHex()) ===
+        sentryColdKeyCommitment(genesisHash, publicKey)
     )
       throw new Error(
         'Registration collateral cannot reuse its funding payment key'
