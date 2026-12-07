@@ -128,6 +128,7 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     requireRegtestShrincsPayment,
     deriveRegtestShrincsPaymentPublicKey,
     signRegtestShrincsPayment,
+    verifyRegtestShrincsPayment,
     receiveDeviceUnlock,
     secretLifetime = 'session',
   } = options ?? {};
@@ -142,7 +143,7 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     );
   if (signP2MRPayment !== undefined && typeof signP2MRPayment !== 'function')
     throw new TypeError('Invalid local P2MR payment signer');
-  for (const port of [requireRegtestShrincsPayment, deriveRegtestShrincsPaymentPublicKey, signRegtestShrincsPayment]) {
+  for (const port of [requireRegtestShrincsPayment, deriveRegtestShrincsPaymentPublicKey, signRegtestShrincsPayment, verifyRegtestShrincsPayment]) {
     if (port !== undefined && typeof port !== 'function') throw new TypeError('Invalid SHRINCS wallet capability');
   }
   const dependencies = {
@@ -153,6 +154,7 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     requireRegtestShrincsPayment,
     deriveRegtestShrincsPaymentPublicKey,
     signRegtestShrincsPayment,
+    verifyRegtestShrincsPayment,
     secretLifetime,
   };
   if (receiveDeviceUnlock === undefined)

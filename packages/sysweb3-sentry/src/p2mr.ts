@@ -128,6 +128,8 @@ export function decodeRegtestShrincsBackup(backup: string): Uint8Array {
 /** Opening for the opted-in Core regtest payment leaf. Genesis uses RPC order. */
 export function regtestShrincsPaymentOpening(genesisHash: string, publicKey: string) {
   const genesis = hashBytes(genesisHash, 'genesis hash');
+  if (genesisHash.toLowerCase() !== '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194')
+    fail('INVALID_NETWORK', 'SHRINCS payment openings require the Syscoin regtest genesis');
   const key = fromHex(publicKey, 'SHRINCS public key', 48);
   if (!nonzero(key)) fail('INVALID_KEY', 'SHRINCS public key cannot be zero');
   const commitment = taggedHash('Syscoin/P2MR/SHRINCS/PaymentKey/dev', genesis, key);

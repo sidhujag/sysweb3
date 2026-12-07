@@ -134,6 +134,7 @@ jobs:
         with:
           name: reviewed-sdk-${{ github.event.pull_request.head.sha }}
           path: |
+            ${{ runner.temp }}/sidhujag-sysweb3-network-*.tgz
             ${{ runner.temp }}/sidhujag-sysweb3-utils-*.tgz
             ${{ runner.temp }}/sidhujag-sysweb3-sentry-*.tgz
             ${{ runner.temp }}/sidhujag-sysweb3-keyring-*.tgz

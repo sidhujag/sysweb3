@@ -351,7 +351,8 @@ test('regtest recovery works offline and signing requires active enforcement and
   const publicKey = '31'.repeat(48);
   const ports = {
     deriveRegtestShrincsPaymentPublicKey: async () => publicKey,
-    signRegtestShrincsPayment: jest.fn(async () => '01'.repeat(5777)),
+    signRegtestShrincsPayment: jest.fn(async () => 'ff' + '01'.repeat(5776)),
+    verifyRegtestShrincsPayment: jest.fn(async () => true),
   };
   const guard = () => undefined;
   const { address, opening } = await regtestShrincsDescriptor(backup, registration, ports, guard);
@@ -371,6 +372,17 @@ test('regtest recovery works offline and signing requires active enforcement and
   await expect(signRegtestShrincsPsbt(make(), backup, network, address, active, guard)).rejects.toThrow(/regtest network/);
   await expect(signRegtestShrincsPsbt(make(249999n), backup, registration, address, active, guard)).rejects.toThrow(/conflicts/);
   expect(ports.signRegtestShrincsPayment).not.toHaveBeenCalled();
+  const wrongMode = make();
+  await expect(signRegtestShrincsPsbt(wrongMode, backup, registration, address, {
+    ...active, signRegtestShrincsPayment: async () => '01'.repeat(5777),
+  }, guard)).rejects.toThrow(/stateless SHRINCS/);
+  expect(ports.verifyRegtestShrincsPayment).not.toHaveBeenCalled();
+  expect(wrongMode.data.inputs[0].finalScriptWitness).toBeUndefined();
+  const rejected = make();
+  await expect(signRegtestShrincsPsbt(rejected, backup, registration, address, {
+    ...active, verifyRegtestShrincsPayment: async () => false,
+  }, guard)).rejects.toThrow(/Invalid SHRINCS/);
+  expect(rejected.data.inputs[0].finalScriptWitness).toBeUndefined();
   const signed = await signRegtestShrincsPsbt(make(), backup, registration, address, active, guard);
   const witness = witnessStack(signed.data.inputs[0]!.finalScriptWitness!);
   expect(witness.map((part) => part.length)).toEqual([5777, 48, 68, 33]);

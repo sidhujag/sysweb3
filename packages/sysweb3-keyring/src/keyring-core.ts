@@ -449,6 +449,7 @@ export class KeyringCore<
       requireRegtestShrincsPayment: dependencies.requireRegtestShrincsPayment,
       deriveRegtestShrincsPaymentPublicKey: dependencies.deriveRegtestShrincsPaymentPublicKey,
       signRegtestShrincsPayment: dependencies.signRegtestShrincsPayment,
+      verifyRegtestShrincsPayment: dependencies.verifyRegtestShrincsPayment,
     };
     this.secretLifetime = dependencies.secretLifetime;
     this.#sessionOwnership = {
@@ -2652,6 +2653,8 @@ export class KeyringCore<
     const assertCurrent = () => {
       sessionGuard();
       const current = this.getVault().activeNetwork;
+      if (suite === 'slh' && paymentP2MRNetwork(current).genesisHash !== genesisHash)
+        throw new Error('Payment account creation network changed');
       if (!this.isUnlocked() || revision !== this.privateRecordSessionRevision ||
           current.kind !== network.kind || current.chainId !== network.chainId ||
           current.slip44 !== network.slip44 || current.url !== network.url)
