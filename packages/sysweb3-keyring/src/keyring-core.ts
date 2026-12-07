@@ -449,6 +449,7 @@ export class KeyringCore<
       requireRegtestShrincsPayment: dependencies.requireRegtestShrincsPayment,
       deriveRegtestShrincsPaymentPublicKey: dependencies.deriveRegtestShrincsPaymentPublicKey,
       signRegtestShrincsPayment: dependencies.signRegtestShrincsPayment,
+      signFreshRegtestShrincsPayment: dependencies.signFreshRegtestShrincsPayment,
       verifyRegtestShrincsPayment: dependencies.verifyRegtestShrincsPayment,
     };
     this.secretLifetime = dependencies.secretLifetime;
@@ -3286,7 +3287,8 @@ export class KeyringCore<
         if (account.paymentSuite !== 'regtest-shrincs') throw new Error('SHRINCS account metadata mismatch');
         signerForUse = {
           sign: (psbt: Psbt) => signRegtestShrincsPsbt(
-            psbt, decrypted, vault.activeNetwork, account.address, this.shrincsPorts, assertCurrent
+            psbt, decrypted, vault.activeNetwork, account.address, this.shrincsPorts, assertCurrent,
+            account.paymentDerivationIndex === undefined ? accountId : undefined
           ),
         };
       } else if (decrypted.startsWith('syspqkey1:')) {

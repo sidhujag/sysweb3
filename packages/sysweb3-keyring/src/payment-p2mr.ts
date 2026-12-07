@@ -125,6 +125,11 @@ export interface RegtestShrincsPorts {
   requireRegtestShrincsPayment?: (network: INetwork, assertCurrent: () => void) => Promise<void>;
   deriveRegtestShrincsPaymentPublicKey?: (seed: string, assertCurrent: () => void) => Promise<string>;
   signRegtestShrincsPayment?: SignP2MRPayment;
+  signFreshRegtestShrincsPayment?: (
+    account: Readonly<{ id: number; address: string; publicKey: string; genesisHash: string }>,
+    digest: string,
+    assertCurrent: () => void
+  ) => Promise<string | undefined>;
   verifyRegtestShrincsPayment?: (publicKey: string, digest: string, signature: string, assertCurrent: () => void) => Promise<boolean>;
 }
 
@@ -163,13 +168,16 @@ export async function regtestShrincsDescriptor(backup: string, network: INetwork
   }
 }
 
-export async function signRegtestShrincsPsbt(psbt: Psbt, backup: string, network: INetwork, address: string, ports: RegtestShrincsPorts, assertCurrent: () => void) {
+export async function signRegtestShrincsPsbt(
+  psbt: Psbt, backup: string, network: INetwork, address: string,
+  ports: RegtestShrincsPorts, assertCurrent: () => void, accountId?: number
+) {
   const snapshot = Buffer.from(psbt.toBuffer());
   const guard = () => {
     assertCurrent();
     if (!snapshot.equals(Buffer.from(psbt.toBuffer()))) throw new Error('P2MR payment PSBT changed during signing');
   };
-  await requireShrincsNetwork(network, ports, guard);
+  const { genesisHash } = await requireShrincsNetwork(network, ports, guard);
   const { publicKey, address: derived, opening } = await regtestShrincsDescriptor(backup, network, ports, guard);
   const sign = ports.signRegtestShrincsPayment;
   const verify = ports.verifyRegtestShrincsPayment;
@@ -177,21 +185,31 @@ export async function signRegtestShrincsPsbt(psbt: Psbt, backup: string, network
   const unsigned = Transaction.fromBuffer(Buffer.from(psbt.data.globalMap.unsignedTx.toBuffer()));
   if (unsigned.version !== 2 || !unsigned.ins.length || unsigned.ins.length !== psbt.data.inputs.length)
     throw new Error('SHRINCS wallet payments require an ordinary version-2 transaction');
-  const seed = decodeRegtestShrincsBackup(backup);
-  try {
-    return await finalizePaymentInputs(psbt, unsigned, Buffer.from(opening.scriptPubKey, 'hex'), opening.leafHash, guard, async (digest) => {
-      const signature = await sign(Buffer.from(seed.buffer, seed.byteOffset, seed.byteLength).toString('hex'), digest, guard);
-      // Imported or seed-derived accounts may coexist on multiple devices.
+  const account = accountId === undefined ? undefined : Object.freeze({ id: accountId, address, publicKey, genesisHash });
+  return finalizePaymentInputs(psbt, unsigned, Buffer.from(opening.scriptPubKey, 'hex'), opening.leafHash, guard, async (digest) => {
+    // Only a live enrollment host can reserve a short leaf. Restores share the portable key.
+    let signature = account && await ports.signFreshRegtestShrincsPayment?.(account, digest, guard);
+    guard();
+    if (signature === undefined) {
+      const seed = decodeRegtestShrincsBackup(backup);
+      try {
+        signature = await sign(Buffer.from(seed.buffer, seed.byteOffset, seed.byteLength).toString('hex'), digest, guard);
+      } finally {
+        seed.fill(0);
+      }
       if (signature.length !== 11554 || !/^ff[0-9a-f]+$/i.test(signature))
         throw new Error('Expected a stateless SHRINCS payment signature');
-      guard();
-      if ((await verify(publicKey, digest, signature, guard)) !== true)
-        throw new Error('Invalid SHRINCS payment signature');
-      return [signature, publicKey, opening.leafScript, opening.controlBlock];
-    });
-  } finally {
-    seed.fill(0);
-  }
+    } else {
+      const depth = 255 - Number.parseInt(signature.slice(0, 2), 16);
+      const expectedBytes = depth === 0 ? 5777 : 532 + 16 * depth;
+      if (!Number.isInteger(depth) || depth < 0 || depth > 3 || signature.length !== 2 * expectedBytes || !/^[0-9a-f]+$/i.test(signature))
+        throw new Error('Unexpected SHRINCS signature from fresh signer');
+    }
+    guard();
+    if ((await verify(publicKey, digest, signature, guard)) !== true)
+      throw new Error('Invalid SHRINCS payment signature');
+    return [signature, publicKey, opening.leafScript, opening.controlBlock];
+  });
 }
 
 async function finalizePaymentInputs(

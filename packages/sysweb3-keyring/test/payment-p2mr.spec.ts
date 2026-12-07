@@ -390,3 +390,59 @@ test('regtest recovery works offline and signing requires active enforcement and
     .hashForWitnessV1(0, [script], [250000n], Transaction.SIGHASH_DEFAULT, Buffer.from(opening.leafHash, 'hex'));
   expect(ports.signRegtestShrincsPayment).toHaveBeenCalledWith('02'.repeat(48), Buffer.from(digest).toString('hex'), expect.any(Function));
 });
+
+test('a live enrollment signs each input once and falls back when its capability expires', async () => {
+  const registration = { ...network, chainId: 31337, slip44: 1 };
+  const backup = encodeRegtestShrincsBackup(new Uint8Array(48).fill(2));
+  const publicKey = '42'.repeat(48);
+  const portable = 'ff' + '00'.repeat(5776);
+  const short = ['fe', 'fd', 'fc'].map((mode, i) => mode + '55'.repeat(547 + 16 * i));
+  const fallback = jest.fn(async () => portable);
+  const verify = jest.fn(async () => true);
+  const ports = {
+    requireRegtestShrincsPayment: async () => undefined,
+    deriveRegtestShrincsPaymentPublicKey: async () => publicKey,
+    signRegtestShrincsPayment: fallback,
+    verifyRegtestShrincsPayment: verify,
+  };
+  const guard = () => undefined;
+  const { address, opening } = await regtestShrincsDescriptor(backup, registration, ports, guard);
+  const script = Buffer.from(opening.scriptPubKey, 'hex');
+  const make = (count: number) => {
+    const psbt = new Psbt();
+    psbt.setVersion(2);
+    for (let i = 0; i < count; i++) {
+      const parent = new Transaction();
+      parent.addInput(Buffer.alloc(32, i + 1), 0);
+      parent.addOutput(script, 250000n);
+      psbt.addInput({ hash: parent.getHash(), index: 0, nonWitnessUtxo: parent.toBuffer() });
+    }
+    psbt.addOutput({ script, value: 248000n * BigInt(count) });
+    return psbt;
+  };
+  const reservations = [...short, portable, undefined];
+  const fresh = jest.fn(async (account: { id: number }, digest: string, current: () => void) => {
+    current();
+    expect(account).toEqual({ id: 3, publicKey, address, genesisHash: '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194' });
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    return reservations.shift();
+  });
+  const base = { ...ports, signFreshRegtestShrincsPayment: fresh };
+  const signed = await signRegtestShrincsPsbt(make(5), backup, registration, address, base, guard, 3);
+  expect(signed.data.inputs.map(i => witnessStack(i.finalScriptWitness!)[0]!.length)).toEqual([548, 564, 580, 5777, 5777]);
+  expect(new Set(fresh.mock.calls.map(call => call[1])).size).toBe(5);
+  expect(fallback).toHaveBeenCalledTimes(1);
+  expect(verify).toHaveBeenCalledTimes(5);
+
+  const clone = await signRegtestShrincsPsbt(make(1), backup, registration, address, base, guard);
+  expect(witnessStack(clone.data.inputs[0]!.finalScriptWitness!)[0]!.length).toBe(5777);
+  expect(fresh).toHaveBeenCalledTimes(5);
+  const invalid = make(2);
+  const before = invalid.toHex();
+  const wrongDepth = jest.fn().mockResolvedValueOnce(short[0]).mockResolvedValueOnce('fc' + '55'.repeat(547));
+  await expect(signRegtestShrincsPsbt(invalid, backup, registration, address, {
+    ...base, signFreshRegtestShrincsPayment: wrongDepth,
+  }, guard, 3)).rejects.toThrow(/Unexpected SHRINCS/);
+  expect(invalid.toHex()).toBe(before);
+  expect(fallback).toHaveBeenCalledTimes(2);
+});
