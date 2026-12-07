@@ -84,10 +84,12 @@ async function fixture() {
   const ring = new SoftwareKeyring(host, { captureEvmSubmission: null });
   rings.push(ring);
   ring.setVaultStateGetter(() => state);
-  const account = await ring.initializeWalletSecurely(
+  await ring.initializeWalletSecurely(
     mnemonic,
     'synthetic test password'
   );
+  // These archived testnet payments exercise an existing BIP84 account.
+  const account = await ring.deriveLegacySyscoinHDAccount(0);
   state.accounts.HDAccount[0] = account;
   return { ring, state, account, host };
 }

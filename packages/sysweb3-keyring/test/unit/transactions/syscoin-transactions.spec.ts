@@ -446,7 +446,7 @@ describe('Syscoin Transactions', () => {
   describe('Multiple Account Support', () => {
     it('should sign transactions from different accounts', async () => {
       // Add a second account
-      const account2 = await keyringManager.addNewAccount('Account 2');
+      const account2 = await keyringManager.deriveLegacySyscoinHDAccount(1, 'Account 2');
 
       // Update vault state with the new account (in stateless keyring, this would be done by Pali/Redux)
       currentVaultState.accounts[KeyringAccountType.HDAccount][account2.id] = {

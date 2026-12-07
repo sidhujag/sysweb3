@@ -270,6 +270,8 @@ export type SyscoinOwnedReadOptions = Readonly<{
   assertCurrent: () => void;
   fetch: typeof globalThis.fetch;
   signal: AbortSignal;
+  authorizeP2MRWatchPage?: (descriptor: string) => void;
+  getP2MRIssuedState?: () => Promise<{ receive: number; change: number }>;
   allocateUtxoAddress?: import('./utils/utxo-address-discovery').AllocateUtxoAddress;
 }>;
 export type {
@@ -371,7 +373,9 @@ export interface ISyscoinTransactions {
 
 export interface IKeyringManager {
   // Core keyring functionality
-  addNewAccount: (label?: string) => Promise<IKeyringAccountState>;
+  addNewAccount: (
+    label?: string, options?: { legacySyscoin?: true }
+  ) => Promise<IKeyringAccountState>;
   createSmartAccount: (
     params: ICreateSmartAccountParams
   ) => Promise<IKeyringAccountState>;
@@ -438,11 +442,41 @@ export interface IKeyringManager {
   decryptSLHDSASessionState: (cipherText: string) => string;
   encryptSLHDSASessionState: (plainText: string) => string;
   importTrezorAccount: (label?: string) => Promise<IKeyringAccountState>;
-  previewP2MRPaymentBackup: (
+  discoverP2MRPaymentAccount: (
+    read: SyscoinOwnedReadOptions,
+    issued?: { receive: number; change: number }
+  ) => ReturnType<typeof import('./payment-window').discoverPaymentWindows>;
+  activateP2MRPaymentAccount: () => Promise<IKeyringAccountState>;
+  migrateSingleAddressP2MRPaymentAccount: () => Promise<IKeyringAccountState>;
+  extendP2MRPaymentWatchPages: (
+    range: import('./payment-window').PaymentWindowRequest
+  ) => Promise<IKeyringAccountState>;
+  deriveSyscoinHDAccount: (
+    accountId: number, label?: string
+  ) => Promise<IKeyringAccountState>;
+  deriveLegacySyscoinHDAccount: (
+    accountId: number,
+    label?: string
+  ) => Promise<IKeyringAccountState>;
+  deriveP2MRPaymentWindow: (
+    range: import('./payment-window').PaymentWindowRequest & {
+      accountIndex?: number;
+      suite?: 'regtest-shrincs' | 'slh';
+    }
+  ) => Promise<import('./payment-window').PaymentWindow>;
+  previewP2MRPaymentBackup: (encoded: string) => Promise<{
+    address: string;
+    paymentCommitment: string;
+    publicKey: string;
+  }>;
+  previewRegtestShrincsPaymentBackup: (
     encoded: string
-  ) => Promise<{ address: string; paymentCommitment: string; publicKey: string }>;
-  previewRegtestShrincsPaymentBackup: (encoded: string) => Promise<{ address: string; publicKey: string }>;
-  generateRegtestShrincsPaymentBackup: () => Promise<{ backup: string; paymentDerivationIndex: number; publicKey: string }>;
+  ) => Promise<{ address: string; publicKey: string }>;
+  generateRegtestShrincsPaymentBackup: () => Promise<{
+    backup: string;
+    paymentDerivationIndex: number;
+    publicKey: string;
+  }>;
   generateP2MRPaymentBackup: () => Promise<{
     backup: string;
     paymentDerivationIndex: number;
@@ -593,6 +627,9 @@ interface IValidateZprvResponse {
 export interface IKeyringAccountState<TSmartAccountMetadata = any> {
   paymentSuite?: 'regtest-shrincs';
   paymentCommitment?: string;
+  paymentIdentity?: string;
+  paymentWatchPages?: string[];
+  paymentProfile?: 'p2mr-hd-v1' | 'shrincs-pending';
   paymentDerivationIndex?: number;
   address: string;
   balances: IKeyringBalances;

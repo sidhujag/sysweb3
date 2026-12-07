@@ -61,6 +61,20 @@ async function fixture(policy: 'session' | 'operation' = 'operation') {
     mnemonic,
     password
   );
+  const run = <T>(work: () => Promise<T>) =>
+    ring.withSecretOperation(
+      {
+        async withSecret(check, consume) {
+          check();
+          await consume(password);
+          check();
+        },
+      },
+      { signal: new AbortController().signal, assertCurrent: noop },
+      work
+    );
+  const legacy = () => ring.deriveLegacySyscoinHDAccount(0);
+  state.accounts.HDAccount[0] = policy === 'operation' ? await run(legacy) : await legacy();
   const publicNode = parsePsbtAccountXpub(state.accounts.HDAccount[0].xpub);
   const publicKey = publicNode.derive(0).derive(0).publicKey;
   const payment = actual.utils.bitcoinjs.payments.p2wpkh({
@@ -98,18 +112,6 @@ async function fixture(policy: 'session' | 'operation' = 'operation') {
     signal: new AbortController().signal,
     fetch: requests as unknown as typeof fetch,
   };
-  const run = <T>(work: () => Promise<T>) =>
-    ring.withSecretOperation(
-      {
-        async withSecret(check, consume) {
-          check();
-          await consume(password);
-          check();
-        },
-      },
-      { signal: read.signal, assertCurrent: noop },
-      work
-    );
   return { ring, state, psbt, input, requests, read, run };
 }
 

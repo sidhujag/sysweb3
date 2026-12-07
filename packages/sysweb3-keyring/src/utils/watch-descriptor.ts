@@ -1,3 +1,5 @@
+import { parsePaymentWindow } from '../payment-window';
+import { findUtxoCoinByRegistration } from '@sidhujag/sysweb3-network/cjs/coin-utils.js';
 import ecc from '@bitcoinerlab/secp256k1';
 import {
   findCoin,
@@ -80,6 +82,21 @@ export const deriveDescriptorAddress = (
     (options?.change !== undefined && typeof options.change !== 'boolean')
   )
     return invalid();
+  if (descriptor.startsWith('p2mrw1:')) {
+    const coin = findUtxoCoinByRegistration(network);
+    if (!coin?.hashGenesisBlock || !coin.bech32Prefix) return invalid();
+    const window = parsePaymentWindow(
+      descriptor,
+      coin.hashGenesisBlock,
+      coin.bech32Prefix
+    );
+    const children = options?.change ? window.change : window.receive;
+    const child =
+      options?.index === undefined
+        ? children[0]
+        : children.find((item) => item.index === options.index);
+    return child?.address ?? invalid();
+  }
   const parts = descriptor.split('#');
   if (
     parts.length > 2 ||

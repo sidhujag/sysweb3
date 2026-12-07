@@ -268,7 +268,7 @@ describe('KeyringManager - Key Derivation', () => {
 
       // Add more accounts
       for (let i = 0; i < 3; i++) {
-        const newAccount = await keyringManager.addNewAccount();
+        const newAccount = await keyringManager.deriveLegacySyscoinHDAccount(i + 1);
         addresses.push(newAccount.address);
 
         // Update vault state with new account
@@ -890,7 +890,7 @@ describe('KeyringManager - Key Derivation', () => {
 
       it('should use account ID from active account', async () => {
         // Add a new account
-        const newAccount = await keyringManager.addNewAccount();
+        const newAccount = await keyringManager.deriveLegacySyscoinHDAccount(1);
 
         // Update vault state with new account
         currentVaultState.accounts[KeyringAccountType.HDAccount][1] = {

@@ -446,3 +446,123 @@ test('a live enrollment signs each input once and falls back when its capability
   expect(invalid.toHex()).toBe(before);
   expect(fallback).toHaveBeenCalledTimes(2);
 });
+
+test('portable receive/0, receive and change paths recover and authorize their own authenticated parents', async () => {
+  const { derivePaymentWindow, signPaymentWindowPsbt } = await import(
+    '../src/payment-p2mr'
+  );
+  const { parsePaymentWindow, discoverPaymentWindows } = await import(
+    '../src/payment-window'
+  );
+  const active = { ...network, chainId: 31337, slip44: 1 };
+  const backup = encodeRegtestShrincsBackup(new Uint8Array(48).fill(82));
+  const calls: string[] = [];
+  const ports = {
+    requireRegtestShrincsPayment: async () => undefined,
+    deriveRegtestShrincsPaymentPublicKey: async (key: string) => key,
+    signRegtestShrincsPayment: async (key: string) => {
+      calls.push(key);
+      return 'ff' + '42'.repeat(5776);
+    },
+    verifyRegtestShrincsPayment: async () => true,
+  };
+  const guard = () => undefined;
+  const derive = (range: {
+    receiveStart: number;
+    changeStart: number;
+    count: number;
+  }) => derivePaymentWindow(backup, active, range, ports, guard);
+  const page = await derive({ receiveStart: 0, changeStart: 0, count: 2 });
+  const root0 = await regtestShrincsDescriptor(backup, active, ports, guard);
+  expect(page.receive[0]!.address).toBe(root0.address);
+  expect(
+    new Set([...page.receive, ...page.change].map((c) => c.root)).size
+  ).toBe(4);
+  const suffix = await derive({ receiveStart: 6, changeStart: 9, count: 2 });
+  const parent = new Transaction();
+  parent.addInput(Buffer.alloc(32, 2), 0);
+  const outputs = [page.receive[0]!, page.change[1]!, suffix.receive[0]!];
+  for (const child of outputs)
+    parent.addOutput(Buffer.from('5220' + child.root, 'hex'), 200000n);
+  function make(path: string) {
+    const psbt = new Psbt();
+    psbt.setVersion(2);
+    outputs.forEach((_, index) =>
+      psbt.addInput({
+        hash: parent.getHash(),
+        index,
+        nonWitnessUtxo: parent.toBuffer(),
+      })
+    );
+    psbt.addUnknownKeyValToInput(2, {
+      key: Buffer.from('path'),
+      value: Buffer.from(path),
+    });
+    psbt.addOutput({
+      script: Buffer.from('5220' + page.change[0]!.root, 'hex'),
+      value: 500000n,
+    });
+    return psbt;
+  }
+  const allocation = parent.clone();
+  allocation.version = 142;
+  // Asset 1 assigns one unit to output 0. The indexer supplies no asset metadata.
+  allocation.addOutput(Buffer.from('6a050101010001', 'hex'), 0n);
+  const assetSpend = new Psbt();
+  assetSpend.setVersion(2);
+  assetSpend.addInput({
+    hash: allocation.getHash(),
+    index: 0,
+    nonWitnessUtxo: allocation.toBuffer(),
+  });
+  assetSpend.addOutput({ script: allocation.outs[0]!.script, value: 100000n });
+  await expect(
+    signPaymentWindowPsbt(
+      assetSpend,
+      backup,
+      page.descriptor,
+      active,
+      ports,
+      guard
+    )
+  ).rejects.toThrow(/asset allocations/);
+  expect(assetSpend.data.inputs[0]!.finalScriptWitness).toBeUndefined();
+  const wrong = make('p2mr/1/6');
+  await expect(
+    signPaymentWindowPsbt(wrong, backup, page.descriptor, active, ports, guard)
+  ).rejects.toThrow(/mismatch/);
+  expect(wrong.data.inputs.every((input) => !input.finalScriptWitness)).toBe(
+    true
+  );
+  calls.length = 0;
+  const signed = await signPaymentWindowPsbt(
+    make('p2mr/0/6'),
+    backup,
+    page.descriptor,
+    active,
+    ports,
+    guard
+  );
+  expect(calls[0]).toBe('52'.repeat(48));
+  expect(new Set(calls).size).toBe(3);
+  expect(
+    signed.extractTransaction().ins.every((input) => input.witness.length === 4)
+  ).toBe(true);
+  const genesis = page.descriptor.split(':')[1]!;
+  expect(parsePaymentWindow(page.descriptor, genesis, 'bcrt')).toEqual(page);
+  const duplicate = page.descriptor.split(':');
+  duplicate[5] = duplicate[4]!;
+  expect(() =>
+    parsePaymentWindow(duplicate.join(':'), genesis, 'bcrt')
+  ).toThrow(/Duplicate/);
+  let pageCount = 0;
+  const recovered = await discoverPaymentWindows(derive, async (descriptor) => {
+    pageCount++;
+    const w = parsePaymentWindow(descriptor, genesis, 'bcrt');
+    return pageCount === 1
+      ? [{ path: 'p2mr/1/19', name: w.change[19]!.address, transfers: 1 }]
+      : [];
+  });
+  expect(pageCount).toBe(2);
+  expect(recovered.nextChange).toBe(20);
+});

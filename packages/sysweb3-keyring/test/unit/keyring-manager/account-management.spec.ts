@@ -240,14 +240,15 @@ describe('KeyringManager - Account Management', () => {
 
       // Step 5: Verify addresses are network-specific
       expect(mainnetAccount.address.startsWith('sys1')).toBe(true);
-      expect(testnetAccount.address.startsWith('tsys1')).toBe(true);
+      expect(testnetAccount.address).toBe('');
+      expect(testnetAccount.paymentProfile).toBe('shrincs-pending');
 
       // Step 6: Addresses should be different (different networks)
       expect(mainnetAccount.address).not.toBe(testnetAccount.address);
 
       // Step 7: xpub formats should also be different
       expect(mainnetAccount.xpub.startsWith('zpub')).toBe(true); // Mainnet format
-      expect(testnetAccount.xpub.startsWith('vpub')).toBe(true); // Testnet format
+      expect(testnetAccount.xpub).toBe('');
 
       // Step 8: Verify testnet account has fresh balance, not cached mainnet balance
       expect(testnetAccount.balances.syscoin).toBe(0); // Fresh account
@@ -306,9 +307,9 @@ describe('KeyringManager - Account Management', () => {
       const activeAccount = keyringManager.getActiveAccount().activeAccount;
 
       // All should have correct testnet addresses
-      expect(firstAccount.address.startsWith('tsys1')).toBe(true);
-      expect(newAccount.address.startsWith('tsys1')).toBe(true);
-      expect(activeAccount.address.startsWith('tsys1')).toBe(true);
+      expect(firstAccount.address).toBe('');
+      expect(newAccount.address).toBe('');
+      expect(activeAccount.address).toBe('');
 
       // Should not have the buggy cached address
       expect(firstAccount.address).not.toBe(
@@ -963,8 +964,8 @@ describe('KeyringManager - Account Management', () => {
       expect(secondAccount.label).toContain('SYS'); // Should be "SYS-T 2" for testnet
 
       // Verify accounts are UTXO format
-      expect(firstAccount.address.startsWith('tsys1')).toBe(true); // Testnet format
-      expect(secondAccount.address.startsWith('tsys1')).toBe(true); // Testnet format
+      expect(firstAccount.address).toBe('');
+      expect(secondAccount.address).toBe('');
     });
   });
 });
