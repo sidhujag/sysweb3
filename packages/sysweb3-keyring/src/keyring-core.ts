@@ -25,6 +25,8 @@ const SLH_DSA_DERIVATION_VERSION = 1;
 const SLH_DSA_SETUP_SECRET_HEX_LENGTH = 64;
 const SLH_DSA_PARAMETER_SET = 'SLH-DSA-SHA2-128-24';
 
+import { encodeRegtestShrincsBackup } from '@sidhujag/sysweb3-sentry/p2mr';
+import type { RegtestShrincsPorts } from './payment-p2mr';
 import { currentVaultRefusals } from './current-vault-refusal';
 import {
   p2mrPaymentBackupFromSeed,
@@ -32,6 +34,9 @@ import {
   paymentP2MRNetwork,
   previewP2MRPaymentBackup,
   signP2MRPaymentPsbt,
+  signRegtestShrincsPsbt,
+  regtestShrincsDescriptor,
+  requireShrincsNetwork,
 } from './payment-p2mr';
 import { isHexString } from './ethers-v6';
 import {
@@ -417,6 +422,7 @@ export class KeyringCore<
   private sessionPassword: SecureBuffer | null = null;
   private sessionMnemonic: SecureBuffer | null = null; // can be a mnemonic or a zprv, can be changed to a zprv when using an imported wallet
   private privateRecordSessionRevision = 0;
+  private readonly shrincsPorts: RegtestShrincsPorts;
   private readonly signP2MRPayment?: import('./payment-p2mr').SignP2MRPayment;
   private sessionLifetime = new AbortController();
   private readonly secretLifetime: 'session' | 'operation';
@@ -439,6 +445,11 @@ export class KeyringCore<
     const dependencies = takeKeyringHostBinding(binding);
     this.authority = dependencies.authority;
     this.signP2MRPayment = dependencies.signP2MRPayment;
+    this.shrincsPorts = {
+      requireRegtestShrincsPayment: dependencies.requireRegtestShrincsPayment,
+      deriveRegtestShrincsPaymentPublicKey: dependencies.deriveRegtestShrincsPaymentPublicKey,
+      signRegtestShrincsPayment: dependencies.signRegtestShrincsPayment,
+    };
     this.secretLifetime = dependencies.secretLifetime;
     this.#sessionOwnership = {
       tracker: dependencies.sessionOwner,
@@ -2608,10 +2619,30 @@ export class KeyringCore<
     return previewP2MRPaymentBackup(encoded, network);
   }
 
-  public async generateP2MRPaymentBackup() {
+  public async previewRegtestShrincsPaymentBackup(encoded: string) {
+    if (!this.isUnlocked()) throw new Error('Wallet must be unlocked');
+    const { address, publicKey } = await regtestShrincsDescriptor(
+      encoded, this.getVault().activeNetwork, this.shrincsPorts, this.capturePsbtSigningContext()
+    );
+    return { address, publicKey };
+  }
+
+  public generateRegtestShrincsPaymentBackup() {
+    return this.generatePaymentBackup('regtest-shrincs');
+  }
+
+  public generateP2MRPaymentBackup() {
+    return this.generatePaymentBackup('slh');
+  }
+
+  private async generatePaymentBackup(suite: 'regtest-shrincs' | 'slh') {
     if (!this.isUnlocked()) throw new Error('Wallet must be unlocked');
     const vault = this.getVault();
-    const { genesisHash, hrp } = paymentP2MRNetwork(vault.activeNetwork);
+    const network = vault.activeNetwork;
+    const sessionGuard = this.capturePsbtSigningContext();
+    const { genesisHash, hrp } = suite === 'regtest-shrincs'
+      ? await requireShrincsNetwork(network, this.shrincsPorts, sessionGuard)
+      : paymentP2MRNetwork(network);
     const mnemonic = this.getDecryptedMnemonic().normalize('NFKD');
     if (!this.isSeedValid(mnemonic))
       throw new Error('Seed-backed P2MR payments require a valid wallet phrase. You can import a separately backed-up payment key.');
@@ -2619,8 +2650,11 @@ export class KeyringCore<
     const used = new Set(imported.map((account) => account.paymentDerivationIndex));
     const revision = this.privateRecordSessionRevision;
     const assertCurrent = () => {
+      sessionGuard();
+      const current = this.getVault().activeNetwork;
       if (!this.isUnlocked() || revision !== this.privateRecordSessionRevision ||
-          paymentP2MRNetwork(this.getVault().activeNetwork).genesisHash !== genesisHash)
+          current.kind !== network.kind || current.chainId !== network.chainId ||
+          current.slip44 !== network.slip44 || current.url !== network.url)
         throw new Error('Payment account creation context changed');
     };
     const root = CryptoJS.PBKDF2(mnemonic, 'mnemonic', {
@@ -2633,12 +2667,20 @@ export class KeyringCore<
       // domain separate this branch from ECDSA, Sentry roles and SLH session keys.
       for (let index = 0; index <= imported.length; index++) {
         if (used.has(index)) continue;
-        const path = `PALI/P2MR/SLH-DSA-SHAKE-128s/payment/v1/${genesisHash}/account/${index}/receive/0`;
+        const scheme = suite === 'regtest-shrincs' ? 'SHRINCS-SHA256-regtest' : 'SLH-DSA-SHAKE-128s';
+        const path = `PALI/P2MR/${scheme}/payment/v1/${genesisHash}/account/${index}/receive/0`;
         const child = CryptoJS.HmacSHA512(path, root);
         const seed = new Uint8Array(48);
         try {
           for (let i = 0; i < seed.length; i++)
             seed[i] = child.words[i >>> 2] >>> (24 - 8 * (i % 4));
+          if (suite === 'regtest-shrincs') {
+            const backup = encodeRegtestShrincsBackup(seed);
+            const { publicKey, address } = await regtestShrincsDescriptor(backup, network, this.shrincsPorts, assertCurrent);
+            assertCurrent();
+            if (!this.accountAddressExists(vault.accounts, address)) return { backup, publicKey, paymentDerivationIndex: index };
+            continue;
+          }
           const key = await p2mrPaymentBackupFromSeed(seed);
           assertCurrent();
           const address = paymentAddressForPublicKey(genesisHash, hrp, key.publicKey);
@@ -3236,6 +3278,14 @@ export class KeyringCore<
 
       if (this.isZprv(decrypted)) {
         signerForUse = this.createFreshUTXOSigner(decrypted, accountId);
+      } else if (decrypted.startsWith('sysshrincsdev1:')) {
+        const account = vault.accounts[KeyringAccountType.Imported][accountId];
+        if (account.paymentSuite !== 'regtest-shrincs') throw new Error('SHRINCS account metadata mismatch');
+        signerForUse = {
+          sign: (psbt: Psbt) => signRegtestShrincsPsbt(
+            psbt, decrypted, vault.activeNetwork, account.address, this.shrincsPorts, assertCurrent
+          ),
+        };
       } else if (decrypted.startsWith('syspqkey1:')) {
         const accountAddress =
           vault.accounts[KeyringAccountType.Imported][accountId].address;
@@ -3975,20 +4025,23 @@ export class KeyringCore<
   ) {
     const vault = this.getVault();
     const { accounts } = vault;
-    if (privKey.startsWith('syspqkey1:')) {
+    if (privKey.startsWith('syspqkey1:') || privKey.startsWith('sysshrincsdev1:')) {
       if (options?.utxoAddressType)
         throw new Error('A P2MR payment backup already fixes its address type');
-      const { address, paymentCommitment } = await previewP2MRPaymentBackup(
-        privKey,
-        vault.activeNetwork
-      );
+      const regtest = privKey.startsWith('sysshrincsdev1:');
+      const descriptor = regtest
+        ? await this.previewRegtestShrincsPaymentBackup(privKey)
+        : await previewP2MRPaymentBackup(privKey, vault.activeNetwork);
+      const { address } = descriptor;
       if (this.accountAddressExists(accounts, address))
         throw new Error('Account already exists on your Wallet.');
       const id = this.getNextAccountId(accounts[KeyringAccountType.Imported]);
-      return {
+      const imported = {
         ...initialActiveImportedAccountState,
         address,
-        paymentCommitment,
+        ...('paymentCommitment' in descriptor && typeof descriptor.paymentCommitment === 'string'
+          ? { paymentCommitment: descriptor.paymentCommitment }
+          : { paymentSuite: 'regtest-shrincs' as const }),
         label: label || `Imported ${id + 1}`,
         id,
         balances: { syscoin: 0, ethereum: 0 },
@@ -3999,7 +4052,8 @@ export class KeyringCore<
         // Single-address accounts use their address for lookup and change.
         xpub: address,
         assets: { syscoin: [], ethereum: [] },
-      } as IKeyringAccountState;
+      };
+      return imported satisfies IKeyringAccountState;
     }
     let importedAccountValue: {
       address: string;

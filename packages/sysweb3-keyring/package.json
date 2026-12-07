@@ -190,7 +190,7 @@
     "@ledgerhq/device-transport-kit-web-hid": "1.2.4",
     "@metamask/eth-sig-util": "^8.2.0",
     "@sidhujag/sysweb3-core": "1.0.30",
-    "@sidhujag/sysweb3-network": "2.0.1",
+    "@sidhujag/sysweb3-network": "2.0.2",
     "@sidhujag/sysweb3-sentry": "0.1.4",
     "@sidhujag/sysweb3-utils": "1.1.284",
     "@trezor/connect-webextension": "10.0.1",

@@ -27,7 +27,7 @@
     "localTest": "yarn prebuild && yarn build && yarn build && yarn copy"
   },
   "dependencies": {
-    "@sidhujag/sysweb3-network": "2.0.1",
+    "@sidhujag/sysweb3-network": "2.0.2",
     "bech32": "^2.0.0",
     "crypto-js": "^4.1.1",
     "ethers": "^6.17.0"

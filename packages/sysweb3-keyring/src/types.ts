@@ -441,6 +441,8 @@ export interface IKeyringManager {
   previewP2MRPaymentBackup: (
     encoded: string
   ) => Promise<{ address: string; paymentCommitment: string; publicKey: string }>;
+  previewRegtestShrincsPaymentBackup: (encoded: string) => Promise<{ address: string; publicKey: string }>;
+  generateRegtestShrincsPaymentBackup: () => Promise<{ backup: string; paymentDerivationIndex: number; publicKey: string }>;
   generateP2MRPaymentBackup: () => Promise<{
     backup: string;
     paymentDerivationIndex: number;
@@ -589,6 +591,7 @@ interface IValidateZprvResponse {
 }
 
 export interface IKeyringAccountState<TSmartAccountMetadata = any> {
+  paymentSuite?: 'regtest-shrincs';
   paymentCommitment?: string;
   paymentDerivationIndex?: number;
   address: string;

@@ -103,6 +103,28 @@ function paymentSpendLeaf(genesisHash: string, publicKey: string): Uint8Array {
   return concat(Uint8Array.of(0x53), vector(genesis), vector(commitment), Uint8Array.of(0xac));
 }
 
+const SHRINCS_BACKUP_PREFIX = 'sysshrincsdev1:';
+
+export function encodeRegtestShrincsBackup(seed: Uint8Array): string {
+  if (seed.length !== 48 || !nonzero(seed)) fail('INVALID_KEY', 'Invalid regtest SHRINCS seed');
+  const checksum = hash256(concat(text.encode(SHRINCS_BACKUP_PREFIX), seed));
+  return SHRINCS_BACKUP_PREFIX + hex(seed) + hex(checksum.subarray(0, 4));
+}
+
+export function decodeRegtestShrincsBackup(backup: string): Uint8Array {
+  if (!backup.startsWith(SHRINCS_BACKUP_PREFIX)) fail('INVALID_BACKUP', 'Unknown regtest SHRINCS backup');
+  const record = fromHex(backup.slice(SHRINCS_BACKUP_PREFIX.length), 'regtest SHRINCS backup', 52);
+  try {
+    const seed = record.subarray(0, 48);
+    const checksum = hash256(concat(text.encode(SHRINCS_BACKUP_PREFIX), seed));
+    if (!nonzero(seed) || !equal(checksum.subarray(0, 4), record.subarray(48)))
+      fail('INVALID_BACKUP', 'Invalid regtest SHRINCS backup');
+    return seed.slice();
+  } finally {
+    record.fill(0);
+  }
+}
+
 /** Opening for the opted-in Core regtest payment leaf. Genesis uses RPC order. */
 export function regtestShrincsPaymentOpening(genesisHash: string, publicKey: string) {
   const genesis = hashBytes(genesisHash, 'genesis hash');

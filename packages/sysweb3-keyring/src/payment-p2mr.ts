@@ -2,6 +2,8 @@ import { INetworkType } from '@sidhujag/sysweb3-network';
 import { findUtxoCoinByRegistration } from '@sidhujag/sysweb3-network/cjs/coin-utils.js';
 import {
   decodeP2MRPaymentBackup,
+  decodeRegtestShrincsBackup,
+  regtestShrincsPaymentOpening,
   generateP2MRPaymentBackup,
   p2mrPaymentBackupFromSeed,
   paymentP2MRBackupPublicKey,
@@ -106,6 +108,90 @@ export async function signP2MRPaymentPsbt(
       );
   }
 
+  const leafHash = paymentP2MRLeafHash(genesisHash, publicKey);
+  return finalizePaymentInputs(psbt, unsigned, approvedScript, leafHash, assertCurrent, async (digest) => {
+    const opening = await signP2MRPaymentDigest(encodedBackup, genesisHash, digest, hrp,
+      signLocally && ((secret, hash) => {
+        assertCurrent();
+        return signLocally(secret, hash, assertCurrent);
+      }));
+    if (opening.address !== derivedAddress || opening.leafHash !== leafHash)
+      throw new Error('P2MR signer returned an unexpected payment key');
+    return opening.witness;
+  });
+}
+
+export interface RegtestShrincsPorts {
+  requireRegtestShrincsPayment?: (network: INetwork, assertCurrent: () => void) => Promise<void>;
+  deriveRegtestShrincsPaymentPublicKey?: (seed: string, assertCurrent: () => void) => Promise<string>;
+  signRegtestShrincsPayment?: SignP2MRPayment;
+}
+
+function shrincsNetwork(network: INetwork) {
+  if (network.kind !== INetworkType.Syscoin || network.chainId !== 31337 || network.slip44 !== 1)
+    throw new Error('SHRINCS payments require the Syscoin regtest network');
+  const coin = findUtxoCoinByRegistration(network);
+  if (!coin || coin.hashGenesisBlock !== '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194' ||
+      coin.bech32Prefix !== 'bcrt')
+    throw new Error('Syscoin regtest SHRINCS capability unavailable');
+  return { genesisHash: coin.hashGenesisBlock, hrp: coin.bech32Prefix };
+}
+
+export async function requireShrincsNetwork(network: INetwork, ports: RegtestShrincsPorts, assertCurrent: () => void) {
+  assertCurrent();
+  const registration = shrincsNetwork(network);
+  if (!ports.requireRegtestShrincsPayment) throw new Error('Syscoin regtest SHRINCS capability unavailable');
+  await ports.requireRegtestShrincsPayment(network, assertCurrent);
+  assertCurrent();
+  return registration;
+}
+
+export async function regtestShrincsDescriptor(backup: string, network: INetwork, ports: RegtestShrincsPorts, assertCurrent: () => void) {
+  assertCurrent();
+  const { genesisHash, hrp } = shrincsNetwork(network);
+  if (!ports.deriveRegtestShrincsPaymentPublicKey) throw new Error('SHRINCS key derivation unavailable');
+  const seed = decodeRegtestShrincsBackup(backup);
+  try {
+    const publicKey = await ports.deriveRegtestShrincsPaymentPublicKey(Buffer.from(seed.buffer, seed.byteOffset, seed.byteLength).toString('hex'), assertCurrent);
+    assertCurrent();
+    const opening = regtestShrincsPaymentOpening(genesisHash, publicKey);
+    const address = sentryP2MRAddress(opening.scriptPubKey.slice(4), hrp);
+    return { publicKey, address, opening };
+  } finally {
+    seed.fill(0);
+  }
+}
+
+export async function signRegtestShrincsPsbt(psbt: Psbt, backup: string, network: INetwork, address: string, ports: RegtestShrincsPorts, assertCurrent: () => void) {
+  const snapshot = Buffer.from(psbt.toBuffer());
+  const guard = () => {
+    assertCurrent();
+    if (!snapshot.equals(Buffer.from(psbt.toBuffer()))) throw new Error('P2MR payment PSBT changed during signing');
+  };
+  await requireShrincsNetwork(network, ports, guard);
+  const { publicKey, address: derived, opening } = await regtestShrincsDescriptor(backup, network, ports, guard);
+  const sign = ports.signRegtestShrincsPayment;
+  if (derived !== address || !sign) throw new Error('SHRINCS payment signer or account mismatch');
+  const unsigned = Transaction.fromBuffer(Buffer.from(psbt.data.globalMap.unsignedTx.toBuffer()));
+  if (unsigned.version !== 2 || !unsigned.ins.length || unsigned.ins.length !== psbt.data.inputs.length)
+    throw new Error('SHRINCS wallet payments require an ordinary version-2 transaction');
+  const seed = decodeRegtestShrincsBackup(backup);
+  try {
+    return await finalizePaymentInputs(psbt, unsigned, Buffer.from(opening.scriptPubKey, 'hex'), opening.leafHash, guard, async (digest) => {
+      const signature = await sign(Buffer.from(seed.buffer, seed.byteOffset, seed.byteLength).toString('hex'), digest, guard);
+      // Imported or seed-derived accounts may coexist on multiple devices.
+      if (!/^[0-9a-f]{11554}$/i.test(signature)) throw new Error('Expected a stateless SHRINCS payment signature');
+      return [signature, publicKey, opening.leafScript, opening.controlBlock];
+    });
+  } finally {
+    seed.fill(0);
+  }
+}
+
+async function finalizePaymentInputs(
+  psbt: Psbt, unsigned: Transaction, approvedScript: Buffer, leafHashHex: string,
+  assertCurrent: () => void, signDigest: (digest: string) => Promise<string[]>
+): Promise<Psbt> {
   const prevouts = psbt.data.inputs.map((input, index) => {
     if (!input.nonWitnessUtxo)
       throw new Error(
@@ -132,10 +218,7 @@ export async function signP2MRPaymentPsbt(
   });
   const scripts = prevouts.map((output) => output.script);
   const amounts = prevouts.map((output) => output.value);
-  const leafHash = Buffer.from(
-    paymentP2MRLeafHash(genesisHash, publicKey),
-    'hex'
-  );
+  const leafHash = Buffer.from(leafHashHex, 'hex');
   const approvedPsbt = psbt.toBuffer();
   const witnesses = new Map<number, Buffer>();
   for (const [index, input] of psbt.data.inputs.entries()) {
@@ -153,25 +236,10 @@ export async function signP2MRPaymentPsbt(
       Transaction.SIGHASH_DEFAULT,
       leafHash
     );
-    const opening = await signP2MRPaymentDigest(
-      encodedBackup,
-      genesisHash,
-      Buffer.from(digest).toString('hex'),
-      hrp,
-      signLocally && ((secret, hash) => {
-        assertCurrent();
-        return signLocally(secret, hash, assertCurrent);
-      })
-    );
     assertCurrent();
-    if (
-      opening.address !== derivedAddress ||
-      opening.leafHash !== leafHash.toString('hex')
-    )
-      throw new Error('P2MR signer returned an unexpected payment key');
-    witnesses.set(index, serializeWitness(
-      opening.witness.map((item) => Buffer.from(item, 'hex'))
-    ));
+    const witness = await signDigest(Buffer.from(digest).toString('hex'));
+    assertCurrent();
+    witnesses.set(index, serializeWitness(witness.map((item) => Buffer.from(item, 'hex'))));
   }
   if (!witnesses.size)
     throw new Error('PSBT has no unsigned input for this P2MR account');

@@ -1,6 +1,7 @@
 import { INetworkType } from '@sidhujag/sysweb3-network';
 import {
   generateP2MRPaymentBackup,
+  encodeRegtestShrincsBackup,
   paymentP2MRLeafHash,
   paymentP2MRRoot,
   verifyP2MRLeafSignature,
@@ -11,6 +12,8 @@ import * as varuint from 'varuint-bitcoin';
 import {
   paymentP2MRNetwork,
   previewP2MRPaymentBackup,
+  regtestShrincsDescriptor,
+  signRegtestShrincsPsbt,
   signP2MRPaymentPsbt,
 } from '../src/payment-p2mr';
 
@@ -341,3 +344,37 @@ test('the PAYMENT signer authenticates mode-2 output and keeps its own cold key 
   await signP2MRPaymentPsbt(valid, payer.backup, network, address);
   expect(valid.extractTransaction().ins[0]!.witness).toHaveLength(4);
 }, 120_000);
+
+test('regtest recovery works offline and signing requires active enforcement and authenticated parents', async () => {
+  const registration = { ...network, chainId: 31337, slip44: 1 };
+  const backup = encodeRegtestShrincsBackup(new Uint8Array(48).fill(2));
+  const publicKey = '31'.repeat(48);
+  const ports = {
+    deriveRegtestShrincsPaymentPublicKey: async () => publicKey,
+    signRegtestShrincsPayment: jest.fn(async () => '01'.repeat(5777)),
+  };
+  const guard = () => undefined;
+  const { address, opening } = await regtestShrincsDescriptor(backup, registration, ports, guard);
+  const script = Buffer.from(opening.scriptPubKey, 'hex');
+  const parent = new Transaction();
+  parent.addInput(Buffer.alloc(32, 12), 0);
+  parent.addOutput(script, 250000n);
+  const make = (value = 250000n) => {
+    const psbt = new Psbt();
+    psbt.setVersion(2);
+    psbt.addInput({ hash: parent.getHash(), index: 0, nonWitnessUtxo: parent.toBuffer(), witnessUtxo: { value, script } });
+    psbt.addOutput({ value: 248000n, script });
+    return psbt;
+  };
+  const active = { ...ports, requireRegtestShrincsPayment: async () => undefined };
+  await expect(signRegtestShrincsPsbt(make(), backup, registration, address, ports, guard)).rejects.toThrow(/unavailable/);
+  await expect(signRegtestShrincsPsbt(make(), backup, network, address, active, guard)).rejects.toThrow(/regtest network/);
+  await expect(signRegtestShrincsPsbt(make(249999n), backup, registration, address, active, guard)).rejects.toThrow(/conflicts/);
+  expect(ports.signRegtestShrincsPayment).not.toHaveBeenCalled();
+  const signed = await signRegtestShrincsPsbt(make(), backup, registration, address, active, guard);
+  const witness = witnessStack(signed.data.inputs[0]!.finalScriptWitness!);
+  expect(witness.map((part) => part.length)).toEqual([5777, 48, 68, 33]);
+  const digest = Transaction.fromBuffer(signed.data.globalMap.unsignedTx.toBuffer())
+    .hashForWitnessV1(0, [script], [250000n], Transaction.SIGHASH_DEFAULT, Buffer.from(opening.leafHash, 'hex'));
+  expect(ports.signRegtestShrincsPayment).toHaveBeenCalledWith('02'.repeat(48), Buffer.from(digest).toString('hex'), expect.any(Function));
+});

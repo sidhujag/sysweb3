@@ -374,18 +374,18 @@
   resolved "https://registry.npmjs.org/@sidhujag/sysweb3-core/-/sysweb3-core-1.0.30.tgz#b13e85229a1aeb727a9616719ea4ba8bed14e691"
   integrity sha512-KQY33lqKuP6XiRE2fX0iEqa+4tYAUNuASgBdTSbGkqOnopAqZPlIYWAlAqc0i6+K08Fl8vNmff7SIFm33XlNpg==
 
-"@sidhujag/sysweb3-network@2.0.1":
-  version "2.0.1"
-  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-network/-/sysweb3-network-2.0.1.tgz#ec7851667d46a82115b6e71e1999bc33fbd66f9e"
-  integrity sha512-UnwaJZZR7lekD2vqaqNaccK3o4nITCRbRSvPJiQglvPiNpivTH8VC163Rgchovc4ds47IsAxqe9WOgjyOrgQFg==
+"@sidhujag/sysweb3-network@2.0.2":
+  version "2.0.2"
+  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-network/-/sidhujag-sysweb3-network-2.0.2.tgz#54302d6159952384d3756e6a00f191d99d20f24d"
+  integrity sha512-hZsz316fmB53Ka92rypkZuMHK83J2jxIkNv8hhXu1mkNczFFjD/uXZsXe+q3kAvMABSJAvsuY60zvLTSq+5uVw==
   dependencies:
     eth-chains "^1.0.0"
     ethers "^6.17.0"
 
 "@sidhujag/sysweb3-sentry@0.1.4":
   version "0.1.4"
-  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-sentry/-/sysweb3-sentry-0.1.4.tgz#507b49145f4de268050c794c2ef4b76cf35f42ce"
-  integrity sha512-njhRy0f6N9IUCTF5DvgKxyXQq4d5IgDLuY1AzU1fkBDtYWKXyXTUwm24Ny0jHb5lRuw3ovDqpBbW5QT3HOX+1w==
+  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-sentry/-/sidhujag-sysweb3-sentry-0.1.4.tgz#d7d708deb567bfbc28f59534fda3da84ac86fd23"
+  integrity sha512-WFEdQLrw2yZXAWTyZqYQyVBhP9VPvYniui4w2x5bNKsO1BKB8XCc42VuV7MFmM2+18KLV/NtHhm7GwYT4mr6/Q==
   dependencies:
     "@noble/curves" "2.4.0"
     "@noble/hashes" "2.4.0"
@@ -394,10 +394,10 @@
 
 "@sidhujag/sysweb3-utils@1.1.284":
   version "1.1.284"
-  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-utils/-/sysweb3-utils-1.1.284.tgz#0f82274b908de00cc940de36b71e69ee1d799040"
-  integrity sha512-ylXqiyo2w4Q0IGzoiXfVe7odaRWbyUnT33A6/01fc0dan/5yz8cOvkoDEEbjIWFSUNVQmkWjd6dHgUJoLDdU/w==
+  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-utils/-/sidhujag-sysweb3-utils-1.1.284.tgz#42d3c5e20816fc112360aebfd5f3db3cd6148979"
+  integrity sha512-Wld0XW7mV58IVZcdDIQRgOLm6ynmFdXYVm6dTLx+RSHQtDkXluNCc79uuqPPwEFev9Om/ym9qBAECBmxhbLB3g==
   dependencies:
-    "@sidhujag/sysweb3-network" "2.0.1"
+    "@sidhujag/sysweb3-network" "2.0.2"
     bech32 "^2.0.0"
     crypto-js "^4.1.1"
     ethers "^6.17.0"

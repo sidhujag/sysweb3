@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { regtestShrincsPaymentOpening } from '../dist/p2mr.js';
+import { regtestShrincsPaymentOpening, encodeRegtestShrincsBackup, decodeRegtestShrincsBackup } from '../dist/p2mr.js';
 
 test('regtest payment opening matches the Core C4 spend fixture', () => {
   const genesis = '00'.repeat(31) + '01';
@@ -13,4 +13,12 @@ test('regtest payment opening matches the Core C4 spend fixture', () => {
   });
   assert.throws(() => regtestShrincsPaymentOpening(genesis, '00'.repeat(48)));
   assert.throws(() => regtestShrincsPaymentOpening(genesis, publicKey.slice(0, 64)));
+});
+
+test('the development backup round-trips and rejects another suite or changed seed', () => {
+  const seed = Uint8Array.from({ length: 48 }, (_, index) => index + 1);
+  const encoded = encodeRegtestShrincsBackup(seed);
+  assert.deepEqual(decodeRegtestShrincsBackup(encoded), seed);
+  assert.throws(() => decodeRegtestShrincsBackup(encoded.replace(':01', ':ff')));
+  assert.throws(() => decodeRegtestShrincsBackup(encoded.replace('sysshrincsdev1', 'syspqkey1')));
 });

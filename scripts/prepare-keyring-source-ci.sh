@@ -11,24 +11,15 @@ yarn install --frozen-lockfile --ignore-scripts
   npm run build
   npm pack --json --ignore-scripts --pack-destination "$pack_dir" > "$pack_dir/sentry.json"
 )
-for package in sysweb3-core sysweb3-network sysweb3-utils; do
-  yarn --cwd "packages/$package" install --frozen-lockfile --ignore-scripts
-done
-
-node scripts/stage-workspace-packages.cjs
-(
-  cd packages/sysweb3-utils
-  npm pack ./dist --json --ignore-scripts --pack-destination "$pack_dir" > "$pack_dir/utils.json"
-)
-
 # Source CI uses this checkout's bytes, including on hosts with different gzip implementations.
-node - "$pack_dir" <<'NODE'
+use_local_packs() {
+node - "$pack_dir" "$@" <<'NODE'
 const fs = require('node:fs');
 const path = require('node:path');
 const packDir = process.argv[2];
-const lockPath = 'packages/sysweb3-keyring/yarn.lock';
+const lockPath = process.argv[3];
 const entries = fs.readFileSync(lockPath, 'utf8').split('\n\n');
-for (const name of ['sentry', 'utils']) {
+for (const name of process.argv.slice(4)) {
   const [pack] = JSON.parse(fs.readFileSync(path.join(packDir, name + '.json')));
   const header = JSON.stringify(pack.name + '@' + pack.version) + ':\n';
   const entry = entries.findIndex(block => block.startsWith(header));
@@ -40,5 +31,26 @@ for (const name of ['sentry', 'utils']) {
 }
 fs.writeFileSync(lockPath, entries.join('\n\n'));
 NODE
+}
+
+for package in sysweb3-core sysweb3-network; do
+  yarn --cwd "packages/$package" install --frozen-lockfile --ignore-scripts
+done
+(
+  cd packages/sysweb3-network
+  npm run build
+  npm run copy
+  npm pack ./dist --json --ignore-scripts --pack-destination "$pack_dir" > "$pack_dir/network.json"
+)
+use_local_packs packages/sysweb3-utils/yarn.lock network
+yarn --cwd packages/sysweb3-utils install --frozen-lockfile --ignore-scripts
+
+node scripts/stage-workspace-packages.cjs
+(
+  cd packages/sysweb3-utils
+  npm pack ./dist --json --ignore-scripts --pack-destination "$pack_dir" > "$pack_dir/utils.json"
+)
+
+use_local_packs packages/sysweb3-keyring/yarn.lock sentry network utils
 yarn --cwd packages/sysweb3-keyring install --frozen-lockfile --ignore-scripts
 node scripts/stage-workspace-packages.cjs

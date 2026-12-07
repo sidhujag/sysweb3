@@ -1,4 +1,4 @@
-import type { SignP2MRPayment } from './payment-p2mr';
+import type { RegtestShrincsPorts, SignP2MRPayment } from './payment-p2mr';
 import { createVaultPersistence } from './storage-core';
 
 import type {
@@ -79,7 +79,7 @@ export function createKeyringHost(
 
 export type SecretLifetimePolicy = 'session' | 'operation';
 
-export type KeyringOptions = {
+export type KeyringOptions = RegtestShrincsPorts & {
   /** Session is the existing extension policy. Mobile must explicitly select operation. */
   secretLifetime?: SecretLifetimePolicy;
   signP2MRPayment?: SignP2MRPayment;
@@ -92,7 +92,7 @@ export interface KeyringHostBinding {
   readonly [bindingBrand]: true;
 }
 
-type PreparedHost = Omit<BoundHost, 'deviceUnlockPort'> & {
+type PreparedHost = Omit<BoundHost, 'deviceUnlockPort'> & RegtestShrincsPorts & {
   authority: KeyringHost;
   signP2MRPayment?: SignP2MRPayment;
   captureEvmSubmission: CaptureEvmSubmission | null;
@@ -125,6 +125,9 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
   const {
     captureEvmSubmission,
     signP2MRPayment,
+    requireRegtestShrincsPayment,
+    deriveRegtestShrincsPaymentPublicKey,
+    signRegtestShrincsPayment,
     receiveDeviceUnlock,
     secretLifetime = 'session',
   } = options ?? {};
@@ -139,11 +142,17 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     );
   if (signP2MRPayment !== undefined && typeof signP2MRPayment !== 'function')
     throw new TypeError('Invalid local P2MR payment signer');
+  for (const port of [requireRegtestShrincsPayment, deriveRegtestShrincsPaymentPublicKey, signRegtestShrincsPayment]) {
+    if (port !== undefined && typeof port !== 'function') throw new TypeError('Invalid SHRINCS wallet capability');
+  }
   const dependencies = {
     ...storage,
     authority: host,
     captureEvmSubmission,
     signP2MRPayment,
+    requireRegtestShrincsPayment,
+    deriveRegtestShrincsPaymentPublicKey,
+    signRegtestShrincsPayment,
     secretLifetime,
   };
   if (receiveDeviceUnlock === undefined)
