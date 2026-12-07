@@ -2,7 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  bindSentryOwnerDraft,
+  boundCollateralP2MRRoot,
   buildSentryRegistration,
+  decodeSentryTransaction,
+  sentryColdKeyCommitment,
   buildSentryRegistrarUpdate,
   buildSentryOperatorUpdate,
   sentryCollateralRootFromCommitment,
@@ -14,7 +18,7 @@ import {
 } from '../dist/management-codec.js';
 import { encodeTransaction, opReturn } from '../dist/codec.js';
 import { hex } from '../dist/bytes.js';
-import { PAYOUT, PRO_TX, PQ_OWNER } from './fixture.mjs';
+import { PAYOUT, PRO_TX, PQ_OWNER, previousTransaction } from './fixture.mjs';
 
 const genesisHash =
   '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
@@ -209,4 +213,36 @@ test('incumbent widths, successor selection and operator authorization round-tri
         );
       }
     }
+});
+
+
+test('binding a SHA-256 owner successor requires the wallet to select its suite', () => {
+  const owner = JSON.parse(readFileSync(new URL('./fixtures/shrincs-owner.json', import.meta.url)));
+  const cold = sentryColdKeyCommitment(genesisHash, 'a8'.repeat(32));
+  const collateral = previousTransaction('5220' + boundCollateralP2MRRoot(genesisHash, cold, owner.root));
+  const funds = previousTransaction();
+  const draft = buildSentryRegistration({
+    ...registration,
+    inputs: [{ txid: decodeSentryTransaction(funds).txid, vout: 0 }],
+    outputs: [{ scriptHex: PAYOUT, valueSatoshis: '998000' }],
+    collateralOutpoint: { txid: decodeSentryTransaction(collateral).txid, vout: 0 },
+    boundCollateral: { coldKeyCommitment: cold, bootstrapOwnerRoot: owner.root },
+  });
+  const ctx = {
+    chain: base.chain,
+    network: { bech32Hrp: 'bcrt', pubKeyHash: 111, scriptHash: 196 },
+    previousTransactions: [funds],
+    allowOwnerPreparation: true,
+    allowShrincsOwner: true,
+    maxFeeSatoshis: '10000',
+    registration: { collateralVout: 0, collateralTransactionHex: collateral, requiredCollateralSatoshis: '1000000' },
+  };
+  const opening = {
+    pqOwnerOpening: owner.opening,
+    pqOwnerCommitment: 'a9'.repeat(32),
+    pqOwnerDerivationNonce: '12'.repeat(32),
+  };
+  assert.throws(() => bindSentryOwnerDraft(draft, ctx, opening), { code: 'OWNER_INTENT' });
+  assert.throws(() => bindSentryOwnerDraft(draft, ctx, { ...opening, nextOwnerLeafVersion: 0xc2 }), { code: 'OWNER_INTENT' });
+  assert.ok(bindSentryOwnerDraft(draft, ctx, { ...opening, nextOwnerLeafVersion: 0xc6 }));
 });

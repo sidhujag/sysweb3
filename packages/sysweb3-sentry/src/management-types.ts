@@ -102,6 +102,7 @@ export type SentryManagementResponse = {
   | { operation: 'register'; signedAuthorization: null; complete: true }
 );
 export interface SentryOwnerOpening {
+  /** Omission selects the original 0xc2 owner suite. */
   nextOwnerLeafVersion?: number;
   pqOwnerOpening?: string;
   pqOwnerCommitment?: string;

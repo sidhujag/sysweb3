@@ -1386,8 +1386,8 @@ export function bindSentryOwnerDraft(
   )
     fail('INVALID_OWNER_DRAFT', 'Expected an owner authorization');
   const expectedSuite = payload.kind === 'register' ? payload.ownerLeafVersion : payload.nextOwnerLeafVersion;
-  if (local.nextOwnerLeafVersion !== undefined &&
-      local.nextOwnerLeafVersion !== (expectedSuite ?? SENTRY_SLH_P2MR_LEAF_VERSION))
+  const selectedSuite = local.nextOwnerLeafVersion ?? SENTRY_SLH_P2MR_LEAF_VERSION;
+  if (selectedSuite !== (expectedSuite ?? SENTRY_SLH_P2MR_LEAF_VERSION))
     fail('OWNER_INTENT', 'Locally selected successor suite differs from approved transaction');
   const successor = fromHex(local.pqOwnerCommitment, 'successor root', 32);
   const nonce = fromHex(
