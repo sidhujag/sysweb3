@@ -82,6 +82,7 @@ export type SecretLifetimePolicy = 'session' | 'operation';
 export type KeyringOptions = RegtestShrincsPorts & {
   /** Session is the existing extension policy. Mobile must explicitly select operation. */
   secretLifetime?: SecretLifetimePolicy;
+  getPaymentBip39Passphrase?: () => string;
   signP2MRPayment?: SignP2MRPayment;
   captureEvmSubmission: CaptureEvmSubmission | null;
   receiveDeviceUnlock?(controls: DeviceUnlockControls): void;
@@ -94,6 +95,7 @@ export interface KeyringHostBinding {
 
 type PreparedHost = Omit<BoundHost, 'deviceUnlockPort'> & RegtestShrincsPorts & {
   authority: KeyringHost;
+  getPaymentBip39Passphrase?: () => string;
   signP2MRPayment?: SignP2MRPayment;
   captureEvmSubmission: CaptureEvmSubmission | null;
   secretLifetime: SecretLifetimePolicy;
@@ -124,6 +126,7 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
   const { deviceUnlockPort, ...storage } = bound;
   const {
     captureEvmSubmission,
+    getPaymentBip39Passphrase,
     signP2MRPayment,
     requireRegtestShrincsPayment,
     deriveRegtestShrincsPaymentPublicKey,
@@ -142,6 +145,8 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     throw new TypeError(
       'Keyring host requires an explicit EVM submission capability'
     );
+  if (getPaymentBip39Passphrase !== undefined && typeof getPaymentBip39Passphrase !== 'function')
+    throw new TypeError('Invalid payment passphrase provider');
   if (signP2MRPayment !== undefined && typeof signP2MRPayment !== 'function')
     throw new TypeError('Invalid local P2MR payment signer');
   for (const port of [requireRegtestShrincsPayment, deriveRegtestShrincsPaymentPublicKey, signRegtestShrincsPayment, signFreshRegtestShrincsPayment, verifyRegtestShrincsPayment]) {
@@ -151,6 +156,7 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     ...storage,
     authority: host,
     captureEvmSubmission,
+    getPaymentBip39Passphrase,
     signP2MRPayment,
     requireRegtestShrincsPayment,
     deriveRegtestShrincsPaymentPublicKey,

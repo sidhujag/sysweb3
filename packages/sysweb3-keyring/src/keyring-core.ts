@@ -1,4 +1,10 @@
 import {
+  pqWatchWindow,
+  syscoinPaymentNetworkForGenesis,
+  syscoinV2PaymentAccount,
+  syscoinWalletSeed,
+} from './payment-profile-v2';
+import {
   Slip27PaymentAccount,
   paymentKeyDerivation,
   type PaymentKeyDerivation,
@@ -447,6 +453,7 @@ export class KeyringCore<
   private sessionPassword: SecureBuffer | null = null;
   private sessionMnemonic: SecureBuffer | null = null; // can be a mnemonic or a zprv, can be changed to a zprv when using an imported wallet
   private privateRecordSessionRevision = 0;
+  private readonly getPaymentBip39Passphrase?: () => string;
   private readonly shrincsPorts: RegtestShrincsPorts;
   private readonly signP2MRPayment?: import('./payment-p2mr').SignP2MRPayment;
   private sessionLifetime = new AbortController();
@@ -468,6 +475,7 @@ export class KeyringCore<
     hardware: KeyringHardware<TLedger, TTrezor>
   ) {
     const dependencies = takeKeyringHostBinding(binding);
+    this.getPaymentBip39Passphrase = dependencies.getPaymentBip39Passphrase;
     this.authority = dependencies.authority;
     this.signP2MRPayment = dependencies.signP2MRPayment;
     this.shrincsPorts = {
@@ -2003,7 +2011,7 @@ export class KeyringCore<
         throw new Error('Account not found');
       }
 
-      if (account.paymentKeyDerivation === 'slip27-shrincs-v1')
+      if (account.paymentKeyDerivation === 'slip27-shrincs-v1' || account.paymentKeyDerivation === 'slip27-shrincs-v2')
         throw new Error(
           'Back up the mnemonic to recover this HD payment account'
         );
@@ -2061,7 +2069,7 @@ export class KeyringCore<
     if (
       a.isLedgerWallet ||
       a.isTrezorWallet ||
-      (!a.isImported && a.paymentKeyDerivation === 'slip27-shrincs-v1')
+      (!a.isImported && (a.paymentKeyDerivation === 'slip27-shrincs-v1' || a.paymentKeyDerivation === 'slip27-shrincs-v2'))
     )
       return false;
     if (!a.xprv || a.xprv === '') {
@@ -2772,16 +2780,11 @@ export class KeyringCore<
     account: IKeyringAccountState,
     operation: (source: PaymentSource) => Promise<T>
   ): Promise<T> {
-    if (
-      paymentKeyDerivation(
-        account.paymentKeyDerivation,
-        'pali-development-v1'
-      ) === 'pali-development-v1'
-    )
-      return operation(this.paymentBackup(account));
+    const version = paymentKeyDerivation(account.paymentKeyDerivation, 'pali-development-v1');
+    if (version === 'pali-development-v1') return operation(this.paymentBackup(account));
     if (account.isImported || account.paymentDerivationIndex !== account.id)
       throw new Error('Invalid mnemonic payment account');
-    const source = this.slip27Account(account.id);
+    const source = this.slip27Account(account.id, version);
     try {
       if (source.identity() !== account.paymentIdentity)
         throw new Error('Payment account does not match the mnemonic');
@@ -2791,13 +2794,24 @@ export class KeyringCore<
     }
   }
 
-  private slip27Account(accountIndex: number) {
+  private slip27Account(
+    accountIndex: number,
+    version: 'slip27-shrincs-v1' | 'slip27-shrincs-v2' = 'slip27-shrincs-v2'
+  ) {
     const network = this.getVault().activeNetwork;
-    if (network.chainId === 31337) regtestPaymentNetwork(network);
-    else paymentP2MRNetwork(network);
+    const { genesisHash } = network.chainId === 31337 ? regtestPaymentNetwork(network) : paymentP2MRNetwork(network);
     const mnemonic = this.getDecryptedMnemonic();
     if (!this.isSeedValid(mnemonic))
       throw new Error('Valid wallet phrase required');
+    if (version === 'slip27-shrincs-v2') {
+      const passphrase = this.getPaymentBip39Passphrase ? this.getPaymentBip39Passphrase() : '';
+      const seed = syscoinWalletSeed(mnemonic, passphrase);
+      try {
+        return syscoinV2PaymentAccount(seed, syscoinPaymentNetworkForGenesis(genesisHash), String(accountIndex));
+      } finally {
+        seed.fill(0);
+      }
+    }
     return Slip27PaymentAccount.fromMnemonic(
       mnemonic,
       network.slip44,
@@ -2819,6 +2833,18 @@ export class KeyringCore<
     });
   }
 
+  public async derivePQWatchWindow(range: PaymentWindowRequest) {
+    const vault = this.getVault();
+    const selected = vault.accounts[vault.activeAccount.type][vault.activeAccount.id];
+    if (selected.paymentKeyDerivation !== 'slip27-shrincs-v2' || selected.isImported)
+      throw new Error('Select a Syscoin Wallet v2 payment account');
+    const network = vault.activeNetwork;
+    const { genesisHash } = network.chainId === 31337 ? regtestPaymentNetwork(network) : paymentP2MRNetwork(network);
+    const page = await this.deriveP2MRPaymentWindow({ receiveStart: range.receiveStart,
+      changeStart: range.changeStart, count: range.count, paymentKeyDerivation: 'slip27-shrincs-v2' });
+    return pqWatchWindow(syscoinPaymentNetworkForGenesis(genesisHash), String(selected.id), page);
+  }
+
   public async deriveP2MRPaymentWindow(
     range: PaymentWindowRequest & {
       accountIndex?: number;
@@ -2830,7 +2856,7 @@ export class KeyringCore<
     const guard = this.capturePsbtSigningContext();
     const scheme = paymentKeyDerivation(
       range.paymentKeyDerivation,
-      'slip27-shrincs-v1'
+      'slip27-shrincs-v2'
     );
     const derive = (source: PaymentSource) =>
       derivePaymentWindow(
@@ -2858,7 +2884,7 @@ export class KeyringCore<
     }
     if (
       range.suite === 'slh' &&
-      range.paymentKeyDerivation === 'slip27-shrincs-v1'
+      (range.paymentKeyDerivation === 'slip27-shrincs-v1' || range.paymentKeyDerivation === 'slip27-shrincs-v2')
     )
       throw new Error('SHRINCS derivation requires the SHRINCS payment suite');
     if (range.suite === 'slh' || scheme === 'pali-development-v1')
@@ -2870,7 +2896,7 @@ export class KeyringCore<
           )
         ).backup
       );
-    const source = this.slip27Account(range.accountIndex);
+    const source = this.slip27Account(range.accountIndex, scheme);
     try {
       return await derive(source);
     } finally {
@@ -4374,15 +4400,11 @@ export class KeyringCore<
       network.chainId === 31337
         ? regtestPaymentNetwork(network).genesisHash
         : paymentP2MRNetwork(network).genesisHash;
-    const standard =
-      paymentKeyDerivation(
-        options?.paymentKeyDerivation,
-        'slip27-shrincs-v1'
-      ) === 'slip27-shrincs-v1';
-    const source = standard ? this.slip27Account(accountId) : undefined;
+    const version = paymentKeyDerivation(options?.paymentKeyDerivation, 'slip27-shrincs-v2');
+    const source = version === 'pali-development-v1' ? undefined : this.slip27Account(accountId, version);
     try {
       const account = {
-        ...(source && { paymentKeyDerivation: 'slip27-shrincs-v1' as const }),
+        ...(version !== 'pali-development-v1' && { paymentKeyDerivation: version }),
         paymentIdentity: source
           ? source.identity()
           : this.legacyPaymentIdentity(genesis, accountId),

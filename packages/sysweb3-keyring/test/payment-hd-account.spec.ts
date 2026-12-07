@@ -12,7 +12,8 @@ function make(
   network: any,
   active: { value: boolean },
   secretLifetime: 'session' | 'operation' = 'session',
-  records = new Map()
+  records = new Map(),
+  getPaymentBip39Passphrase?: () => string
 ) {
   const state: any = {
     activeAccount: { type: KeyringAccountType.HDAccount, id: 0 },
@@ -41,6 +42,7 @@ function make(
   };
   const ring = new SoftwareKeyring(createKeyringHost(store), {
     captureEvmSubmission: null,
+    getPaymentBip39Passphrase,
     secretLifetime,
     requireRegtestShrincsPayment: async () => {
       if (!active.value) throw Error('offline');
@@ -102,7 +104,7 @@ test('fresh and offline-restored default HD accounts reserve separate receive an
   assert.equal(restored.change[0].address, c);
   assert.equal(restored.change[1].address, c2);
   assert.equal(account.paymentIdentity, pending.paymentIdentity);
-  assert.equal(account.paymentKeyDerivation, 'slip27-shrincs-v1');
+  assert.equal(account.paymentKeyDerivation, 'slip27-shrincs-v2');
   assert.equal(account.xprv, '');
   const unknownScheme = { paymentKeyDerivation: 'future' } as any;
   await expect(
@@ -388,4 +390,26 @@ test('final discovery page covers the remaining children and stops at exhaustion
   assert.deepEqual(last, { receiveStart: start, changeStart: start, count: 8 });
   assert.equal(last.receiveStart + last.count - 1, limit - 1);
   assert.equal(nextPaymentDiscoveryPage(start + last.count, limit - 1 + 20), undefined);
+});
+
+test('persisted v2 payment records require the matching passphrase; v1 reopens with original semantics', async () => {
+  const network = {kind: INetworkType.Syscoin, currency:'sys', label:'Syscoin Regtest', chainId:31337, slip44:1,url:'http://localhost'};
+  const active = {value:true}; let passphrase = 'original';
+  const {ring,state} = make(network,active,'session',new Map(),() => passphrase);
+  const account = await ring.initializeWalletSecurely(seed,'synthetic password 12345');
+  state.accounts.HDAccount[0] = JSON.parse(JSON.stringify(account));
+  const range = {receiveStart:0,changeStart:0,count:2};
+  const window = await ring.derivePQWatchWindow(range);
+  assert.equal(window.profile, 'Syscoin-Wallet-v2');
+  assert.deepEqual(window.branches.map(x=>[x.branch,x.start,x.count]),[['0','0','2'],['1','0','2']]);
+  assert.equal(window.descriptor, (await ring.deriveP2MRPaymentWindow(range)).descriptor);
+  const v1 = await ring.deriveSyscoinHDAccount(0,undefined,{paymentKeyDerivation:'slip27-shrincs-v1'});
+  assert.notEqual(v1.paymentIdentity,account.paymentIdentity);
+  passphrase='changed';
+  await expect(ring.deriveP2MRPaymentWindow(range)).rejects.toThrow('does not match');
+  state.accounts.HDAccount[0]=JSON.parse(JSON.stringify(v1));
+  assert.equal((await ring.deriveP2MRPaymentWindow(range)).receive[0].address,v1.address);
+  passphrase='original';state.accounts.HDAccount[0]=JSON.parse(JSON.stringify(account));
+  assert.equal((await ring.deriveP2MRPaymentWindow(range)).receive[0].address,account.address);
+  await ring.destroy();
 });

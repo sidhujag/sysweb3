@@ -1,5 +1,63 @@
 # Syscoin SHA-256 SHRINCS payment derivation
 
+## Syscoin-Wallet-v2
+
+New mnemonic Syscoin payment accounts record `slip27-shrincs-v2`. The keyring
+derives their leaves from a validated BIP39 phrase and its NFKD-normalized
+passphrase. `syscoinWalletSeed(mnemonic, passphrase)` yields the 64-byte
+BIP39 seed. The pure payment and authorization APIs accept that seed directly.
+The owner of returned private bytes should clear them after use. Hosts obtain a
+payment passphrase through `getPaymentBip39Passphrase` inside an authorized
+secret operation. A host holding a nonempty passphrase must fail if its lease
+is unavailable. Never write the passphrase or derived seed to public state.
+
+Each slash below separates ASCII labels for SLIP-0021 child derivation. Integers
+are canonical decimal strings. The genesis hash uses 64 lowercase hex digits in
+RPC display order without a prefix. Each registered network supplies the coin,
+realm, genesis and chain ID exactly as listed in the fixtures.
+
+```text
+m / Syscoin-Wallet-v2 / coin / realm / genesis / chain_id / account / role / policy / SHRINCS-SHA256-UXMSS-8-v1 / branch / index / rotation / input
+```
+
+UTXO uses realm `utxo`, chain ID `0`, role `payment`, policy
+`p2mr-shrincs-v1`, branches `0` (receive) and `1` (change), and rotation
+`0`. The account and index each range from 0 to 2147483647. Native NEVM
+uses realm `evm`, its registered chain ID, role `authorization`, policy
+`native-pq-v1`, branch and index `0`, and a uint64 revision. The independent
+blind uses role `commitment-blind`, the final input `blind`, and the full
+32-byte application key. It is private opening material. The account address
+remains bound to the immutable birth descriptor across revisions. Derivation
+alone implements neither native registration nor an authorization transition.
+The SDK includes NEVM 57/5700 using the pinned genesis constants in
+[Syscoin Geth](https://github.com/syscoin/go-ethereum/blob/73b431a9e695948ab6b2c483641e0b350a13972c/params/config.go#L33).
+zkSYS has no production entry in this registry.
+
+For both realms the three independently derived inputs are the first 16 bytes
+of the application keys for `sk_seed`, `sk_prf`, `pk_seed`, in that order.
+The SHA256 UXMSS depth-eight structure is encoded as `0008`. Key generation follows [AppliedPQC/shrincs-rs](https://github.com/AppliedPQC/shrincs-rs/blob/0ba917d9f0a9989d033d9fc2a31b97de9e1de35f/src/lib.rs#L143-L187). The Pali signer uses the corrected H_grind construction. The 48-byte public
+key is the concatenation of pk_seed, stateless root, and stateful root. The
+scheme is a Syscoin convention under draft SLIP-0027. The payment policy uses the existing private-regtest opening: serialize genesis
+in wire order, compute the `Syscoin/P2MR/SHRINCS/PaymentKey/dev` tagged hash of
+genesis and the full public key, then build the `OP_3 <genesis> <commitment>
+OP_CHECKSIG` leaf with leaf version `0xc4`. The fixed sibling and sorted
+TapBranch hash yield the 32-byte witness-v2 program. The concrete script and
+control-block construction live in
+[regtestShrincsPaymentOpening](../../sysweb3-sentry/src/p2mr.ts).
+The fixture lists the resulting scripts and addresses even for networks where
+issuance is pending. Activated payment issuance remains private-regtest only.
+[Public interoperability fixtures](../test/fixtures/slip27-shrincs-v2.json)
+
+`derivePQWatchWindow` returns a finite public window, its network origin and
+ordered roots. The stored `p2mrw1` descriptor remains the Blockbook transport.
+The wallet’s account identity is SHA-256 of the scheme node’s application key.
+Restoring an existing v1 or development account requires its historical scheme.
+Mnemonic-derived keys always use stateless signatures on recovery or uncertain
+custody. Exclusive fresh enrollment and one-time slot accounting are separate.
+
+## Previously issued Syscoin-Wallet-v1 accounts
+
+
 Pali uses the P2MR path layout in draft SLIP-0027 and the SLIP-0021 private
 derivation tree. Syscoin defines the application label, the SHRINCS scheme label
 and its key-generation input mapping. SHRINCS is currently absent from the
@@ -29,7 +87,7 @@ on private regtest. Mainnet and Tanenbaum issuance remain pending.
 
 Wallet identity is the hex SHA-256 of the scheme node's 32-byte secret key.
 The wallet keeps that hash locally. Public watch descriptors contain script
-roots and offsets. Fresh phrase recovery defaults to SLIP-0027. Restoring
+roots and offsets. Select `slip27-shrincs-v1` explicitly to reproduce this hierarchy. Restoring
 previously issued development addresses requires the old scheme, selected
 explicitly or identified by the authenticated wallet record. A portable leaf
 backup can spend its original output and retains its development import

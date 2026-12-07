@@ -1,0 +1,289 @@
+{
+  "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "networks": {
+    "syscoin-mainnet": [
+      "57",
+      "utxo",
+      "0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab",
+      "0"
+    ],
+    "syscoin-testnet": [
+      "1",
+      "utxo",
+      "0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222",
+      "0"
+    ],
+    "syscoin-regtest": [
+      "1",
+      "utxo",
+      "28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194",
+      "0"
+    ],
+    "nevm-mainnet": [
+      "57",
+      "evm",
+      "2112327cad6deec6ada8bd7e5d33d263b57742a8495f3b641faa326b55b1c666",
+      "57"
+    ],
+    "nevm-testnet": [
+      "1",
+      "evm",
+      "5fb22cd4425cea75d2ddaf5fbafb247bb682f407575c599d954b811214c3617c",
+      "5700"
+    ]
+  },
+  "vectors": [
+    {
+      "network": "syscoin-mainnet",
+      "account": "0",
+      "branch": "0",
+      "index": "0",
+      "rotation": "0",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "725c5e4a8ed3ee64eca40a582135f2d867c91a4ec064339ecdbb3ce230dee4e8dc859321ed9bb134e72732617625540d",
+      "publicKey": "dc859321ed9bb134e72732617625540d1e0a6bd17b90b1838d775ce05fc4c1c7c2b1b449d4fe6d69b182562985efe759",
+      "scriptPubKey": "5220dcbd0533b6e9f014f7ab74b7f0381530e3e692cab88df337d404a941e7b2679b",
+      "address": "sys1zmj7s2vaka8cpfaatwjmlqwq4xr37dyk2hzxlxd75qj55reajv7dsceypmv"
+    },
+    {
+      "network": "syscoin-mainnet",
+      "account": "0",
+      "branch": "0",
+      "index": "1",
+      "rotation": "0",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "a786140b9c49f622a0e084c111af0ddf0ab6f1104e5dcafb75167c8c879a211671b74b9e63ac416cbf37c7a80b770848",
+      "publicKey": "71b74b9e63ac416cbf37c7a80b7708486cd4745b6ca65b592f1a3b7583442a1fca3490b692fb275fd2e3fdc73b9423e5",
+      "scriptPubKey": "52209c86548009bdb45d7a25a8d1fe01623b1ce8dfb9bb39f6cef9ea7027fa7030a0",
+      "address": "sys1znjr9fqqfhk6967394rgluqtz8vww3haehvuldnheafcz07nsxzsqjxl7pe"
+    },
+    {
+      "network": "syscoin-mainnet",
+      "account": "0",
+      "branch": "1",
+      "index": "0",
+      "rotation": "0",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "49835ed60aa7c09b3010cfb70217e708d5ac8a04ce3a536a4c0df69e81695addd8dce172cb8c60107063e8d9ffa111a0",
+      "publicKey": "d8dce172cb8c60107063e8d9ffa111a028b8259e888336f14516dfde09393001f9000ad7a127cec4d121801e9a99752e",
+      "scriptPubKey": "522053d43b6575eb38b4a9beb6f5d471447b880f401e92b9325bc27c85de19ad4dce",
+      "address": "sys1z202rket4avutf2d7km6agu2y0wyq7sq7j2unyk7z0jzauxddfh8qg6k326"
+    },
+    {
+      "network": "syscoin-mainnet",
+      "account": "2147483647",
+      "branch": "1",
+      "index": "2147483647",
+      "rotation": "0",
+      "passphrase": "TŘEZOR",
+      "seed64": "6363e26d6ac6e79d710dc11bde79ae67f3847c48fa0e03de3d25daa1425b85171f99f47def945ef51c165f7469a759e07db57a4e01ffb0970574801d308fc3f8",
+      "seed48": "bc48fbafcc70f87e788a42710ca84d33e25117c709c8f9b38d76f5a93515253bd0535b0b932d85bd7b3746787ed2457a",
+      "publicKey": "d0535b0b932d85bd7b3746787ed2457aca1d6baa0caae7bc030b3c8b7912d9fd3001dfb3d4cd4420c1b2b4502721bd96",
+      "scriptPubKey": "52207e0c519d1d4c912dce11c3f4a8783f5f5904ef0f239f50619b492c49418ee7c2",
+      "address": "sys1z0cx9r8gafjgjmns3c062s7pltavsfmc0yw04qcvmfykyjsvwulpqww0l4l"
+    },
+    {
+      "network": "syscoin-testnet",
+      "account": "0",
+      "branch": "0",
+      "index": "0",
+      "rotation": "0",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "60a03b65a3278394718a54ba7bab743c673fb7336592f3bc5ace80dba1d9dd8f1222c2f0f94f9e04672e58189fa3c65f",
+      "publicKey": "1222c2f0f94f9e04672e58189fa3c65f4c2017812e066c23bc2ac9b8019850691685e386f933c7454cacb514bf964bff",
+      "scriptPubKey": "522027bdadd2cdf35c53f37220df0401b0625680254ca8be497c8f0da09b04b0cdb2",
+      "address": "tsys1zy776m5kd7dw98umjyr0sgqdsvftgqf2v4zlyjly0pksfkp9sekeqftz7yg"
+    },
+    {
+      "network": "syscoin-testnet",
+      "account": "0",
+      "branch": "0",
+      "index": "1",
+      "rotation": "0",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "ae06687c9ccba18913d1851c4e51386900f4cf5f2d3bc0250a089753cfa59b4b787eb3b64b3f0344613ee381dbe0da03",
+      "publicKey": "787eb3b64b3f0344613ee381dbe0da032261c9981c9e3011d98e2ead40a678a317670b12e7bc54594596c8cf1e6dbbc5",
+      "scriptPubKey": "52208f028ff2b1eb557e394c47fc6d3fa620d3259e567c597ca4e525cafdbece7c10",
+      "address": "tsys1z3upglu43ad2huw2vgl7x60axyrfjt8jk03vhef89yh90m0kw0sgqshcqxc"
+    },
+    {
+      "network": "syscoin-testnet",
+      "account": "0",
+      "branch": "1",
+      "index": "0",
+      "rotation": "0",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "fdbbc9220dff85b9c80a0a5ef26b32f442f5e2b511be4814a71f5b7fd68f8ca54d553aab672d4064521688f98c6a204c",
+      "publicKey": "4d553aab672d4064521688f98c6a204c47ee365184a3a92c56f5ef98c66793489fcf91a43528a6d9ca9056813e469601",
+      "scriptPubKey": "522051eacf556940140b944d984692fda2e98650cb3cd21994c7f2fa565121572425",
+      "address": "tsys1z284v74tfgq2qh9zdnprf9ldzaxr9pjeu6gvef3ljlft9zg2hysjsf8lspl"
+    },
+    {
+      "network": "syscoin-testnet",
+      "account": "2147483647",
+      "branch": "1",
+      "index": "2147483647",
+      "rotation": "0",
+      "passphrase": "TŘEZOR",
+      "seed64": "6363e26d6ac6e79d710dc11bde79ae67f3847c48fa0e03de3d25daa1425b85171f99f47def945ef51c165f7469a759e07db57a4e01ffb0970574801d308fc3f8",
+      "seed48": "4535fd219e8b99640dab27ec354a09d3da4069220b63f4fd3e24b318adab866a515959a1b639c4ea60605b9c9536c0c2",
+      "publicKey": "515959a1b639c4ea60605b9c9536c0c2015281c519bfb26b711e06abefe22c492eadefad99f8d80c882d46d1e638fe93",
+      "scriptPubKey": "5220a2ed94635cb8a42b3c3c98ce4f7e4c5c6cd47abaa5dd4ad750dc7118e243757e",
+      "address": "tsys1z5tkegc6uhzjzk0punr8y7ljvt3kdg7465hw5446sm3c33cjrw4lqss9ffm"
+    },
+    {
+      "network": "syscoin-regtest",
+      "account": "0",
+      "branch": "0",
+      "index": "0",
+      "rotation": "0",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "2efa70ce1318341e83742592dabed6ffebd876e28b4ff347c88e7c3ea8124965ff00a5e43032ebce6f25613e87a4fad1",
+      "publicKey": "ff00a5e43032ebce6f25613e87a4fad190254dad231ca6533d1deb1964aca390c7d24058dfe56ec10700e07d14069fde",
+      "scriptPubKey": "5220871b3f5a447facea4f1b0888a49c1a537c30d4a2fd20917aae3759382c1feb50",
+      "address": "bcrt1zsudn7kjy07kw5ncmpzy2f8q62d7rp49zl5sfz74wxavnstqladgqkgsel8"
+    },
+    {
+      "network": "syscoin-regtest",
+      "account": "0",
+      "branch": "0",
+      "index": "1",
+      "rotation": "0",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "e51b7a4019ae66088e1d8adf8d5e4487ccb35498d3a361a327b5aca76160693b2afa163088bb939b721ab5b48a6bcdbf",
+      "publicKey": "2afa163088bb939b721ab5b48a6bcdbf1bc505a0b2e19d5ef252409bca1846cb7ce606f2c0fc36b66fb8c12d4d53bfb9",
+      "scriptPubKey": "52209b80d64b47180215c4a46d17e216afa20cd9fda22a19df3425aba5a5ac7af8eb",
+      "address": "bcrt1znwqdvj68rqppt39yd5t7y9405gxdnldz9gva7dp94wj6ttr6lr4s76zpqd"
+    },
+    {
+      "network": "syscoin-regtest",
+      "account": "0",
+      "branch": "1",
+      "index": "0",
+      "rotation": "0",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "c780283fc02649518c80dbbc98702629e6bfaba4dd4b6dd803e9a94eef2781dcb9ab7fd247ab1f61a241f2e99ec18c9e",
+      "publicKey": "b9ab7fd247ab1f61a241f2e99ec18c9eaf068222ed0f8b28d648d7039ee1e7f22d20a24f185c97c59245df7d65b419e5",
+      "scriptPubKey": "52200fbba7a28ee8ce1628eb6863e5a39ef1191e6951da5413bd80047b4810c8aa22",
+      "address": "bcrt1zp7a60g5war8pv28tdp37tgu77yv3u623mf2p80vqq3a5syxg4g3qazd3ug"
+    },
+    {
+      "network": "syscoin-regtest",
+      "account": "2147483647",
+      "branch": "1",
+      "index": "2147483647",
+      "rotation": "0",
+      "passphrase": "TŘEZOR",
+      "seed64": "6363e26d6ac6e79d710dc11bde79ae67f3847c48fa0e03de3d25daa1425b85171f99f47def945ef51c165f7469a759e07db57a4e01ffb0970574801d308fc3f8",
+      "seed48": "3562d361b4e8b59ff7d2d7bf8ce1131c91d492de69b316b9a8118564b20bc13709f50bdf48ad713779c8c4cdda1fe28b",
+      "publicKey": "09f50bdf48ad713779c8c4cdda1fe28b3fcdef0e3c53162219b8e97d3a58a0100b095fa26a94c1a7139f51d9b69fff87",
+      "scriptPubKey": "52209f5627121337215fd6fcb1bb4ec8b4bcbf19262c34ed5234f45c496d0eeda7c6",
+      "address": "bcrt1znatzwysnxus4l4hukxa5aj95hjl3jf3vxnk4yd85t3yk6rhd5lrqrvpszd"
+    },
+    {
+      "network": "nevm-mainnet",
+      "account": "0",
+      "branch": "0",
+      "index": "0",
+      "rotation": "0",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "0b80fc7bb32ea26c3bf0b0a1941c8053b7531677115298caf09d5a7866588a9f516e229218bf2be15beba544483fcfd7",
+      "blind": "8a208284ce48f7c0cba586e38cd54a28ecaa6ff97dadd4279a9ab3568f896b50",
+      "publicKey": "516e229218bf2be15beba544483fcfd75223e93201376e8e7d9268d81503088b2d33bdaa59a63da2b992e198a8921526"
+    },
+    {
+      "network": "nevm-mainnet",
+      "account": "0",
+      "branch": "0",
+      "index": "0",
+      "rotation": "1",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "ce5dc4fa260a8018efe51642389df2dfdc5c70e50e9f10fd515f61a3b85df1bdaff625fcf215b1c09d014dcf91f2202f",
+      "blind": "ddaf8806491da781ea6c4d45fd079c1881606aa5eb0ee36f3c1db136c712d66b",
+      "publicKey": "aff625fcf215b1c09d014dcf91f2202fe64199af25f09745d78491de10aee5ea17361f36adfc1740a808f48af46b57c4"
+    },
+    {
+      "network": "nevm-mainnet",
+      "account": "0",
+      "branch": "0",
+      "index": "0",
+      "rotation": "2",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "7b595d656b8b79e2582e4b7d2b1956c5d63e04853577abdf49be645a08dc51c7279b3c8700cc41d32a516d56a8a39f16",
+      "blind": "e565458f529dafbd28864fd2d121021a4f3c2ca5262d1e450542befcd90b76ed",
+      "publicKey": "279b3c8700cc41d32a516d56a8a39f16df6dfade3349f461a90ebc7905090ef0b1d74440226aeb9f64186c5fcdfb9143"
+    },
+    {
+      "network": "nevm-mainnet",
+      "account": "2147483647",
+      "branch": "0",
+      "index": "0",
+      "rotation": "18446744073709551615",
+      "passphrase": "TŘEZOR",
+      "seed64": "6363e26d6ac6e79d710dc11bde79ae67f3847c48fa0e03de3d25daa1425b85171f99f47def945ef51c165f7469a759e07db57a4e01ffb0970574801d308fc3f8",
+      "seed48": "b5444bbe9dd4987ac0e33efa19d7cbf63ad0566449e5160b4be4e1b98f01764bc670765ea95b4bebee5d9e16e20ee2c8",
+      "blind": "d0c5a776a7637e8368497590d3fe1524738464738664da0c8e5f5a10540fe697",
+      "publicKey": "c670765ea95b4bebee5d9e16e20ee2c853af7fd434adbef05d91ec27a989c43fe8c500efb4b8e2be197aa7783bc889fa"
+    },
+    {
+      "network": "nevm-testnet",
+      "account": "0",
+      "branch": "0",
+      "index": "0",
+      "rotation": "0",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "9eda6b9736040c912f9656f1a812561a00d04932a29f2d5fe4048e2ff34f6f58d1898917578c270f7c7c93c3c7f66ae9",
+      "blind": "b51ca7e43fc6575090292c97ca867d6c88f52339c8190c04bd48f0805504c2fa",
+      "publicKey": "d1898917578c270f7c7c93c3c7f66ae93fc987868eb71532945ae222db457f3d6fd14da534e38bdd8b712d5d7a601122"
+    },
+    {
+      "network": "nevm-testnet",
+      "account": "0",
+      "branch": "0",
+      "index": "0",
+      "rotation": "1",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "54720949ed85d8b4ba9e6d291f37385eeecbf42d30b73c13474f5f39fb8da03f13ed47b19eef1b43d3825ecae2422a02",
+      "blind": "d45ab79c45f0358eaabe6795954e880cc16de9b6cec9312f33784adcf72a1357",
+      "publicKey": "13ed47b19eef1b43d3825ecae2422a026e4c672ee8bbd276e28ccbe0707034090ad8f816aea2c0ded53b94e9e589a0a2"
+    },
+    {
+      "network": "nevm-testnet",
+      "account": "0",
+      "branch": "0",
+      "index": "0",
+      "rotation": "2",
+      "passphrase": "",
+      "seed64": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "seed48": "0623bc6afe625b4aadfa935b4790acc056c29e849e0b102cf599d18212407ad33535378b3c73a893653c61e944f20eca",
+      "blind": "a1d8d78f4c64773277f9b20c0d0875455217b03f7211fb47d18c5226d895803b",
+      "publicKey": "3535378b3c73a893653c61e944f20eca9670192c0aba0ebbdb24ab04b22e02932a4bb87c0a17936f48f747a810c7b5d8"
+    },
+    {
+      "network": "nevm-testnet",
+      "account": "2147483647",
+      "branch": "0",
+      "index": "0",
+      "rotation": "18446744073709551615",
+      "passphrase": "TŘEZOR",
+      "seed64": "6363e26d6ac6e79d710dc11bde79ae67f3847c48fa0e03de3d25daa1425b85171f99f47def945ef51c165f7469a759e07db57a4e01ffb0970574801d308fc3f8",
+      "seed48": "40470c706bc7c3b7bec3cd01b56b2b2fbe41aa575ee5eee119c32065bf630c8ca7dda81b7e6a4963bceaaa476df9a002",
+      "blind": "52aa8a46a130f5a5e776e337aaece801a4aca37475601087dc4f9dd878f9178d",
+      "publicKey": "a7dda81b7e6a4963bceaaa476df9a002f0e1fd5c988cb3685f4e27603d3281e7f6e3722dabf1dec6d4994b9a80517015"
+    }
+  ]
+}

@@ -1,14 +1,21 @@
 import CryptoJS from 'crypto-js';
 import { encodeRegtestShrincsBackup } from '@sidhujag/sysweb3-sentry/p2mr';
 
-export type PaymentKeyDerivation = 'slip27-shrincs-v1' | 'pali-development-v1';
+export type PaymentKeyDerivation =
+  | 'slip27-shrincs-v2'
+  | 'slip27-shrincs-v1'
+  | 'pali-development-v1';
 
 export function paymentKeyDerivation(
   value: unknown,
   fallback: PaymentKeyDerivation
 ): PaymentKeyDerivation {
   if (value === undefined) return fallback;
-  if (value === 'slip27-shrincs-v1' || value === 'pali-development-v1')
+  if (
+    value === 'slip27-shrincs-v2' ||
+    value === 'slip27-shrincs-v1' ||
+    value === 'pali-development-v1'
+  )
     return value;
   throw new Error('Unsupported SHRINCS payment derivation');
 }
@@ -48,7 +55,14 @@ function integerLabel(value: number): string {
 }
 
 export class Slip27PaymentAccount {
-  private constructor(private readonly node: Node) {}
+  private constructor(
+    private readonly node: Node,
+    private readonly rotationLabel = false
+  ) {}
+
+  static fromV2Node(node: Node) {
+    return new Slip27PaymentAccount(node, true);
+  }
 
   static fromMnemonic(mnemonic: string, coin: number, account: number) {
     if (coin !== 1 && coin !== 57)
@@ -81,13 +95,15 @@ export class Slip27PaymentAccount {
     }
   }
 
-  childBackup(branch: 0 | 1, index: number): string {
+  childSeed(branch: 0 | 1, index: number): Uint8Array {
     if (branch !== 0 && branch !== 1) throw new Error('Invalid payment branch');
     const label = integerLabel(index);
     const chain = childNode(this.node, String(branch));
     const seed = new Uint8Array(48);
     try {
-      const leaf = childNode(chain, label);
+      const position = childNode(chain, label);
+      const leaf = this.rotationLabel ? childNode(position, '0') : position;
+      if (this.rotationLabel) position.words.fill(0);
       try {
         for (const [component, inputLabel] of [
           'sk_seed',
@@ -103,13 +119,24 @@ export class Slip27PaymentAccount {
             input.words.fill(0);
           }
         }
-        return encodeRegtestShrincsBackup(seed);
+        return seed;
       } finally {
         leaf.words.fill(0);
       }
+    } catch (error) {
+      seed.fill(0);
+      throw error;
+    } finally {
+      chain.words.fill(0);
+    }
+  }
+
+  childBackup(branch: 0 | 1, index: number): string {
+    const seed = this.childSeed(branch, index);
+    try {
+      return encodeRegtestShrincsBackup(seed);
     } finally {
       seed.fill(0);
-      chain.words.fill(0);
     }
   }
 

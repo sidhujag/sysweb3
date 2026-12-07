@@ -467,6 +467,7 @@ export interface IKeyringManager {
     accountId: number,
     label?: string
   ) => Promise<IKeyringAccountState>;
+  derivePQWatchWindow: (range: import('./payment-window').PaymentWindowRequest) => Promise<import('./payment-profile-v2').PQWatchWindow>;
   deriveP2MRPaymentWindow: (
     range: import('./payment-window').PaymentWindowRequest & {
       accountIndex?: number;
@@ -635,7 +636,7 @@ interface IValidateZprvResponse {
 }
 
 export interface IKeyringAccountState<TSmartAccountMetadata = any> {
-  paymentKeyDerivation?: 'slip27-shrincs-v1';
+  paymentKeyDerivation?: 'slip27-shrincs-v1' | 'slip27-shrincs-v2';
   paymentSuite?: 'regtest-shrincs';
   paymentCommitment?: string;
   paymentIdentity?: string;
