@@ -326,3 +326,15 @@ test('mobile can watch, discover and issue an exported page without an open secr
     await ring.destroy();
   }
 });
+
+
+test('final discovery page covers the remaining children and stops at exhaustion', async () => {
+  const { nextPaymentDiscoveryPage } = await import('../src/payment-window');
+  const limit = 0x80000000;
+  const start = limit - 8;
+  assert.equal(nextPaymentDiscoveryPage(start, start - 1), undefined);
+  const last = nextPaymentDiscoveryPage(start, limit - 1)!;
+  assert.deepEqual(last, { receiveStart: start, changeStart: start, count: 8 });
+  assert.equal(last.receiveStart + last.count - 1, limit - 1);
+  assert.equal(nextPaymentDiscoveryPage(start + last.count, limit - 1 + 20), undefined);
+});
