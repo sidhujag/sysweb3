@@ -103,6 +103,22 @@ function paymentSpendLeaf(genesisHash: string, publicKey: string): Uint8Array {
   return concat(Uint8Array.of(0x53), vector(genesis), vector(commitment), Uint8Array.of(0xac));
 }
 
+/** Opening for the opted-in Core regtest payment leaf. Genesis uses RPC order. */
+export function regtestShrincsPaymentOpening(genesisHash: string, publicKey: string) {
+  const genesis = hashBytes(genesisHash, 'genesis hash');
+  const key = fromHex(publicKey, 'SHRINCS public key', 48);
+  if (!nonzero(key)) fail('INVALID_KEY', 'SHRINCS public key cannot be zero');
+  const commitment = taggedHash('Syscoin/P2MR/SHRINCS/PaymentKey/dev', genesis, key);
+  const script = concat(Uint8Array.of(0x53), vector(genesis), vector(commitment), Uint8Array.of(0xac));
+  const leaf = taggedHash('TapLeaf', Uint8Array.of(0xc4), vector(script));
+  return {
+    scriptPubKey: '5220' + rootWithSibling(leaf),
+    leafScript: hex(script),
+    leafHash: hex(leaf),
+    controlBlock: hex(concat(Uint8Array.of(0xc5), sibling)),
+  };
+}
+
 export function paymentP2MRLeafHash(genesisHash: string, publicKey: string): string {
   const script = paymentSpendLeaf(genesisHash, publicKey);
   return hex(taggedHash('TapLeaf', Uint8Array.of(SENTRY_SLH_P2MR_LEAF_VERSION), vector(script)));
@@ -269,6 +285,10 @@ function scriptRoot(script: Uint8Array, leafVersion: number): string {
     Uint8Array.of(checkSentryP2MRLeafVersion(leafVersion)),
     vector(script)
   );
+  return rootWithSibling(leaf);
+}
+
+function rootWithSibling(leaf: Uint8Array): string {
   const ordered = hex(leaf) < hex(sibling) ? [leaf, sibling] : [sibling, leaf];
   return hex(taggedHash('TapBranch', ...ordered));
 }
