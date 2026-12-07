@@ -376,8 +376,8 @@
 
 "@sidhujag/sysweb3-network@2.0.2":
   version "2.0.2"
-  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-network/-/sidhujag-sysweb3-network-2.0.2.tgz#54302d6159952384d3756e6a00f191d99d20f24d"
-  integrity sha512-hZsz316fmB53Ka92rypkZuMHK83J2jxIkNv8hhXu1mkNczFFjD/uXZsXe+q3kAvMABSJAvsuY60zvLTSq+5uVw==
+  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-network/-/sidhujag-sysweb3-network-2.0.2.tgz#9d85f40f1b253591325ee8f7ad4b65ff9e819825"
+  integrity sha512-9nP6RoTQnauahSJr2kaFB/ouKTf7oFA9lSUWRviAVIs3EO7aQpz3P4cXrYdoqeyPKDEh7O5ejd+QTQUcvPZzJA==
   dependencies:
     eth-chains "^1.0.0"
     ethers "^6.17.0"
@@ -394,8 +394,8 @@
 
 "@sidhujag/sysweb3-utils@1.1.284":
   version "1.1.284"
-  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-utils/-/sidhujag-sysweb3-utils-1.1.284.tgz#42d3c5e20816fc112360aebfd5f3db3cd6148979"
-  integrity sha512-Wld0XW7mV58IVZcdDIQRgOLm6ynmFdXYVm6dTLx+RSHQtDkXluNCc79uuqPPwEFev9Om/ym9qBAECBmxhbLB3g==
+  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-utils/-/sidhujag-sysweb3-utils-1.1.284.tgz#db2d9e9e6aecfc71f73645c0c2af9785a0dc47e8"
+  integrity sha512-qfrBAmOJuI0cNP92eVNDZ3Hhd8fAQVfCCkAEBRzM0VRn2rzTyYN9TAcTARL2feAuM6PP9P130vi+BR7UB7COtQ==
   dependencies:
     "@sidhujag/sysweb3-network" "2.0.2"
     bech32 "^2.0.0"
@@ -2015,9 +2015,9 @@ supports-color@^7.1.0:
   dependencies:
     has-flag "^4.0.0"
 
-"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#fd0e623b887f1788058259f9faad6f1ba0f79b4d":
+"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#54053a934a2b1a782551019bd2881e09c7fa55ed":
   version "2.0.0"
-  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#fd0e623b887f1788058259f9faad6f1ba0f79b4d"
+  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#54053a934a2b1a782551019bd2881e09c7fa55ed"
   dependencies:
     "@bitcoinerlab/secp256k1" "^1.2.0"
     axios "^1.18.1"

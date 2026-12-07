@@ -69,6 +69,8 @@ export const getNetworkConfigFromCoin = (coin: any) => {
   const network = {
     messagePrefix: String(signedMessageHeader).replace(/[\r\n]/gm, ''),
     bech32: String(bech32Prefix),
+    // Bitcoin and Syscoin regtest share all address prefixes.
+    ...(bech32Prefix === 'bcrt' && { hashGenesisBlock: coin.hashGenesisBlock }),
     bip32: {
       public: xpubMagic,
       private: xprvMagic,

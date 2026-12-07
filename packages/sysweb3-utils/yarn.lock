@@ -555,8 +555,8 @@
 
 "@sidhujag/sysweb3-network@2.0.2":
   version "2.0.2"
-  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-network/-/sidhujag-sysweb3-network-2.0.2.tgz#54302d6159952384d3756e6a00f191d99d20f24d"
-  integrity sha512-hZsz316fmB53Ka92rypkZuMHK83J2jxIkNv8hhXu1mkNczFFjD/uXZsXe+q3kAvMABSJAvsuY60zvLTSq+5uVw==
+  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-network/-/sidhujag-sysweb3-network-2.0.2.tgz#9d85f40f1b253591325ee8f7ad4b65ff9e819825"
+  integrity sha512-9nP6RoTQnauahSJr2kaFB/ouKTf7oFA9lSUWRviAVIs3EO7aQpz3P4cXrYdoqeyPKDEh7O5ejd+QTQUcvPZzJA==
   dependencies:
     eth-chains "^1.0.0"
     ethers "^6.17.0"
@@ -3060,9 +3060,9 @@ supports-preserve-symlinks-flag@^1.0.0:
   resolved "https://registry.yarnpkg.com/supports-preserve-symlinks-flag/-/supports-preserve-symlinks-flag-1.0.0.tgz#6eda4bd344a3c94aea376d4cc31bc77311039e09"
   integrity sha512-ot0WnXS9fgdkgIcePe6RHNk1WA8+muPa6cSjeR3V8K27q9BB1rTE3R1p7Hv0z1ZyAc8s6Vvv8DIyWf681MAt0w==
 
-"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#fd0e623b887f1788058259f9faad6f1ba0f79b4d":
+"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#54053a934a2b1a782551019bd2881e09c7fa55ed":
   version "2.0.0"
-  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#fd0e623b887f1788058259f9faad6f1ba0f79b4d"
+  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#54053a934a2b1a782551019bd2881e09c7fa55ed"
   dependencies:
     "@bitcoinerlab/secp256k1" "^1.2.0"
     axios "^1.18.1"
