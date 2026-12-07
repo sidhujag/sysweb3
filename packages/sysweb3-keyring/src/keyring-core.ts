@@ -1921,14 +1921,6 @@ export class KeyringCore<
             receivingIndex: result.nextReceive,
             changeIndex: result.nextChange,
           };
-          window =
-            result.windows.find((page) =>
-              (change ? page.change : page.receive).some(
-                (child) =>
-                  child.index ===
-                  (change ? result.nextChange : result.nextReceive)
-              )
-            ) ?? window;
           continue;
         }
         if (error !== missing) throw error;
@@ -1940,7 +1932,8 @@ export class KeyringCore<
             changeStart: required - (required % 20),
             count: Math.min(20, 0x80000000 - (required - (required % 20))),
           },
-          current
+          current,
+          true
         );
       }
     }
@@ -2836,7 +2829,8 @@ export class KeyringCore<
     account: IKeyringAccountState,
     network: INetwork,
     range: PaymentWindowRequest,
-    current: () => void
+    current: () => void,
+    requirePersisted = false
   ) {
     current();
     const { genesisHash, hrp } = regtestPaymentNetwork(network);
@@ -2853,9 +2847,9 @@ export class KeyringCore<
       )
         return page;
     }
-    if (!this.isUnlocked())
+    if (requirePersisted || !this.isUnlocked())
       throw Object.assign(
-        new Error('Unlock to derive the next payment watch page'),
+        new Error('Derive and persist the next payment watch page'),
         { code: 'PAYMENTS_WATCH_PAGE_REQUIRED', range }
       );
     return derivePaymentWindow(
@@ -4210,6 +4204,30 @@ export class KeyringCore<
       this.validateAndHandleErrorByMessage(error.message);
       throw error;
     }
+  }
+
+  /** Restore a historical BIP84 account alongside the default HD payment account. */
+  public async restoreLegacySyscoinAccount(accountIndex: number, label?: string) {
+    validatePaymentRange(accountIndex, 1);
+    const network = this.getVault().activeNetwork;
+    if (
+      network.kind !== INetworkType.Syscoin ||
+      ![57, 5700, 31337].includes(network.chainId)
+    )
+      throw new Error('Select a Syscoin UTXO network');
+    const signer = this.createOnDemandUTXOSigner(accountIndex);
+    const xpub = signer.getAccountXpub();
+    const { HDAccount, Imported } = this.getVault().accounts;
+    if (
+      [...Object.values<IKeyringAccountState>(HDAccount), ...Object.values<IKeyringAccountState>(Imported)].some(
+        (account) => account.xpub === xpub && account.xprv
+      )
+    )
+      throw new Error('Legacy account already exists');
+    return this.importAccount(
+      this.getSysActivePrivateKey(signer),
+      label ?? this.generateNetworkAwareLabel(accountIndex, network)
+    );
   }
 
   private paymentIdentity(genesis: string, accountId: number): string {

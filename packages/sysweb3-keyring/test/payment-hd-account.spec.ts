@@ -11,7 +11,8 @@ const seed = 'abandon '.repeat(11) + 'about';
 function make(
   network: any,
   active: { value: boolean },
-  secretLifetime: 'session' | 'operation' = 'session'
+  secretLifetime: 'session' | 'operation' = 'session',
+  records = new Map()
 ) {
   const state: any = {
     activeAccount: { type: KeyringAccountType.HDAccount, id: 0 },
@@ -24,7 +25,6 @@ function make(
     },
     activeNetwork: network,
   };
-  const records = new Map();
   const store = {
     get: async (k) => records.get(k),
     set: async (k, v) => {
@@ -49,7 +49,7 @@ function make(
       createHash('sha384').update(key).digest('hex'),
   });
   ring.setVaultStateGetter(() => state);
-  return { ring, state };
+  return { ring, state, records };
 }
 test('fresh and offline-restored default HD accounts reserve separate receive and change children', async () => {
   const net = {
@@ -213,6 +213,15 @@ test('pending mainnet accounts reserve independent mnemonic indices and support 
     assert.notEqual(second.paymentIdentity, first.paymentIdentity);
     state.accounts.HDAccount[1] = second;
     const legacy = await ring.addNewAccount('Legacy', { legacySyscoin: true });
+    const historical = await ring.deriveLegacySyscoinHDAccount(0);
+    const recovered = await ring.restoreLegacySyscoinAccount(0, 'Historical');
+    assert.equal(recovered.address, historical.address);
+    assert.equal(recovered.xpub, historical.xpub);
+    assert.equal(recovered.isImported, true);
+    assert.equal(recovered.id, 0);
+    state.accounts.Imported[0] = recovered;
+    assert.equal(state.accounts.HDAccount[0].paymentIdentity, first.paymentIdentity);
+    await expect(ring.restoreLegacySyscoinAccount(0)).rejects.toThrow(/already exists/);
     assert.equal(legacy.id, 2);
     assert.match(legacy.address, /^sys1q/);
   } finally {
@@ -222,7 +231,7 @@ test('pending mainnet accounts reserve independent mnemonic indices and support 
 
 test('mobile can watch, discover and issue an exported page without an open secret lease', async () => {
   const password = 'synthetic password 12345';
-  const { ring, state } = make(
+  const { ring, state, records } = make(
     {
       kind: INetworkType.Syscoin,
       currency: 'sys',
@@ -246,6 +255,7 @@ test('mobile can watch, discover and issue an exported page without an open secr
       assert(granted.has(id));
       return { address: id, tokens: [] };
     });
+    let durable = { receivingIndex: 20, changeIndex: 0 };
     const read = {
       fetch: async () => {
         throw Error('unexpected network');
@@ -253,8 +263,11 @@ test('mobile can watch, discover and issue an exported page without an open secr
       signal: new AbortController().signal,
       assertCurrent: () => {},
       authorizeP2MRWatchPage: (page: string) => granted.add(page),
-      allocateUtxoAddress: async (select) =>
-        select({ receivingIndex: 21, changeIndex: 0 }).issued,
+      allocateUtxoAddress: async (select) => {
+        const reservation = select(durable);
+        durable = reservation.state;
+        return reservation.issued;
+      },
     };
     const expected = { receiveStart: 20, changeStart: 20, count: 20 };
     await expect(
@@ -263,7 +276,7 @@ test('mobile can watch, discover and issue an exported page without an open secr
       code: 'PAYMENTS_WATCH_PAGE_REQUIRED',
       range: expected,
     });
-    state.accounts.HDAccount[0] = await ring.withSecretOperation(
+    const extended = await ring.withSecretOperation(
       {
         async withSecret(check, consume) {
           check();
@@ -272,8 +285,19 @@ test('mobile can watch, discover and issue an exported page without an open secr
         },
       },
       read,
-      () => ring.extendP2MRPaymentWatchPages(expected)
+      async () => {
+        await expect(ring.updateReceivingAddress(read)).rejects.toMatchObject({
+          code: 'PAYMENTS_WATCH_PAGE_REQUIRED', range: expected,
+        });
+        return ring.extendP2MRPaymentWatchPages(expected);
+      }
     );
+    // A secret operation ended before the host saved its new account record.
+    await expect(ring.updateReceivingAddress(read)).rejects.toMatchObject({
+      code: 'PAYMENTS_WATCH_PAGE_REQUIRED', range: expected,
+    });
+    assert.equal(durable.receivingIndex, 20);
+    state.accounts.HDAccount[0] = JSON.parse(JSON.stringify(extended));
     const restored = await ring.discoverP2MRPaymentAccount(read, {
       receive: 21,
       change: 0,
@@ -281,9 +305,23 @@ test('mobile can watch, discover and issue an exported page without an open secr
     assert.equal(restored.windows.length, 2);
     assert.equal(
       await ring.updateReceivingAddress(read),
-      restored.windows[1].receive[1].address
+      restored.windows[1].receive[0].address
     );
-    assert.equal(ring.isUnlocked(), false);
+    assert.equal(durable.receivingIndex, 21);
+    await ring.destroy();
+    const restarted = make(state.activeNetwork, { value: true }, 'operation', records);
+    restarted.state.accounts = JSON.parse(JSON.stringify(state.accounts));
+    try {
+      assert.equal((await restarted.ring.unlock(password)).canLogin, true);
+      assert.equal(restarted.ring.isUnlocked(), false);
+      const afterRestart = await restarted.ring.discoverP2MRPaymentAccount(read, {
+        receive: durable.receivingIndex, change: durable.changeIndex,
+      });
+      assert.equal(afterRestart.windows[1].receive[0].address, restored.windows[1].receive[0].address);
+      assert.equal(await restarted.ring.updateReceivingAddress(read), afterRestart.windows[1].receive[1].address);
+    } finally {
+      await restarted.ring.destroy();
+    }
   } finally {
     await ring.destroy();
   }

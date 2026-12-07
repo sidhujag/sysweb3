@@ -454,6 +454,10 @@ export interface IKeyringManager {
   deriveSyscoinHDAccount: (
     accountId: number, label?: string
   ) => Promise<IKeyringAccountState>;
+  restoreLegacySyscoinAccount: (
+    accountIndex: number,
+    label?: string
+  ) => Promise<IKeyringAccountState>;
   deriveLegacySyscoinHDAccount: (
     accountId: number,
     label?: string
