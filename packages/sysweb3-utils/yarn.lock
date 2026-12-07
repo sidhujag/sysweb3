@@ -555,8 +555,8 @@
 
 "@sidhujag/sysweb3-network@2.0.2":
   version "2.0.2"
-  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-network/-/sysweb3-network-2.0.2.tgz#1dfe2dc3847c32dcee99137bbb239a6737328386"
-  integrity sha512-L9jFdNAXnwd4I8kQUjv+XxKWUgiNjDWpj61umVEN/sZuULYA6B6cXEUVvXb+kgXTjZSl2KEjE7hVRAtazjcg/A==
+  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-network/-/sysweb3-network-2.0.2.tgz#55fe64067652f8d1fdf7b061550197c3ee118b00"
+  integrity sha512-ZGEDlxozpW2nVsk7zNJDbbuPQS9ZLERIgK9X7G4JO9Pk0lC7Z3q+ip/18Dh6GfeP3+cw7Q9bH6KfSnGh6FO1/A==
   dependencies:
     eth-chains "^1.0.0"
     ethers "^6.17.0"
