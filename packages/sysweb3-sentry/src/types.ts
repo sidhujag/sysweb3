@@ -28,6 +28,7 @@ export interface SentryNodeState {
   pqOwnerRecord?: {
     commitment: string;
     derivationNonce?: string;
+    leafVersion?: number;
     keyVersion: number;
     activatedHeight: number;
   };

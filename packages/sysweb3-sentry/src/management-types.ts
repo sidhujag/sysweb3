@@ -12,7 +12,12 @@ export type SentryAuthorityRole =
   | 'owner'
   | 'operator'
   | 'voting';
-export type SentryAuthorityScheme = SentryScheme | 'secp256k1';
+export type SentryAuthorityScheme = SentryScheme | 'secp256k1' | 'shrincs-sha256';
+export interface SentryShrincsOwnerCrypto {
+  derivePublicKey(seed: Uint8Array): Promise<Uint8Array>;
+  sign(seed: Uint8Array, digest: Uint8Array, context: string): Promise<Uint8Array>;
+  verify(publicKey: Uint8Array, digest: Uint8Array, context: string, signature: Uint8Array): Promise<boolean>;
+}
 export interface SentryAuthorityKey {
   role: SentryAuthorityRole;
   scheme: SentryAuthorityScheme;
@@ -60,6 +65,7 @@ export interface SentryManagementContext {
   /** Independently resolved Core preparation-phase capability, never a dapp toggle. */
   allowOperatorPreparation?: boolean;
   allowOwnerPreparation?: boolean;
+  allowShrincsOwner?: boolean;
   /** Locally selected replacement or funded collateral script. */
   approvedCollateralScript?: string;
   registration?: {
@@ -96,6 +102,7 @@ export type SentryManagementResponse = {
   | { operation: 'register'; signedAuthorization: null; complete: true }
 );
 export interface SentryOwnerOpening {
+  nextOwnerLeafVersion?: number;
   pqOwnerOpening?: string;
   pqOwnerCommitment?: string;
   /** RPC uint256 display order. Zero selects an explicit recipient. */
@@ -108,6 +115,7 @@ interface Funding {
   lockTime?: number;
 }
 export interface BuildSentryRegistration extends Funding {
+  ownerLeafVersion?: number;
   boundCollateral?: { coldKeyCommitment: string; bootstrapOwnerRoot: string };
   fundingCollateralKeyCommitment?: string;
   fundingOutpoint?: { txid: string; vout: number };

@@ -442,6 +442,7 @@ export function validateOwnerRecord(
     return;
   }
   if (
+    (owner.leafVersion !== undefined && owner.leafVersion !== 0xc2 && owner.leafVersion !== 0xc6) ||
     uint(owner.keyVersion, 32, 'owner key version') === 0 ||
     !Number.isSafeInteger(owner.activatedHeight) ||
     owner.activatedHeight < 0 ||

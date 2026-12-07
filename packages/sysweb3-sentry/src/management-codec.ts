@@ -57,6 +57,25 @@ function registrationService(bytes: Uint8Array): ServiceAddress {
   return nonzero(bytes) ? serviceFromBytes(bytes) : {bytes, text:'::', network:2, address:bytes.subarray(0,16), port:0};
 }
 
+const SHRINCS_OWNER = 0xc6;
+const SHRINCS_MAX_SIGNATURE = 5777;
+
+function ownerSuite(version: number): number {
+  return version === SHRINCS_OWNER ? version : checkSentryP2MRLeafVersion(version);
+}
+
+function openingSize(version: number): number {
+  return version === SHRINCS_OWNER ? 48 : 32;
+}
+
+function validOwnerSignature(version: number, signature: Uint8Array): boolean {
+  if (version !== SHRINCS_OWNER) return signature.length === PQ_SIGNATURE_SIZE;
+  if (!signature.length) return true; // Wallets fill a detached proof after funding.
+  const depth = 255 - signature[0];
+  return signature.length === (depth === 0 ? SHRINCS_MAX_SIGNATURE :
+    531 + Math.ceil(Math.min(depth, 64) / 8) + 16 * depth);
+}
+
 interface BasePayload {
   kind: SentryManagementRequest['operation'];
   version: 1 | 2 | 3;
@@ -66,6 +85,7 @@ interface BasePayload {
 }
 export interface RegistrationPayload extends BasePayload {
   kind: 'register';
+  ownerLeafVersion?: number;
   fundingCollateralKeyCommitment?: Uint8Array;
   boundCollateral?: {
     coldKeyCommitment: Uint8Array;
@@ -91,6 +111,7 @@ export interface RegistrarPayload extends BasePayload {
   payoutScript: Uint8Array;
   pqVotingCommitment: Uint8Array;
   collateralRollover?: { outputIndex: number; keyCommitment: Uint8Array };
+  nextOwnerLeafVersion?: number;
   ownerKeyVersion: number;
   ownerLeafVersion: number;
   pqOwnerOpening: Uint8Array;
@@ -108,6 +129,7 @@ export interface OperatorPayload extends BasePayload {
   ownerAuthority: number;
   proTxHash: string;
   candidate: SentryPQRecord;
+  nextOwnerLeafVersion?: number;
   ownerKeyVersion: number;
   ownerLeafVersion: number;
   pqOwnerOpening: Uint8Array;
@@ -146,13 +168,14 @@ export function managementPayloadBytes(
       ...(p.ownerAuthority === P2MR_OWNER_AUTHORITY
         ? [
             integerBytes(p.ownerKeyVersion, 4),
-            Uint8Array.of(checkSentryP2MRLeafVersion(p.ownerLeafVersion)),
+            Uint8Array.of(ownerSuite(p.ownerLeafVersion)),
             p.pqOwnerOpening,
+            ...(p.version === 2 ? [Uint8Array.of(ownerSuite(p.nextOwnerLeafVersion!))] : []),
             p.pqOwnerCommitment,
             p.pqOwnerDerivationNonce,
           ]
         : []),
-      ...(hashing ? [] : [p.ownerProof, p.primarySignature])
+      ...(hashing ? [] : [p.ownerLeafVersion === SHRINCS_OWNER ? vector(p.ownerProof) : p.ownerProof, p.primarySignature])
     );
   const signatures = hashing
     ? new Uint8Array()
@@ -164,7 +187,8 @@ export function managementPayloadBytes(
       version,
       integerBytes(0, 2),
       integerBytes(
-        p.boundCollateral ? 1 : p.fundingCollateralKeyCommitment ? 2 : 0,
+        (p.boundCollateral ? 1 : p.fundingCollateralKeyCommitment ? 2 : 0) +
+          (p.ownerLeafVersion === SHRINCS_OWNER ? 2 : 0),
         2
       ),
       fromHex(p.collateralTxid, 'collateral txid', 32).reverse(),
@@ -192,7 +216,7 @@ export function managementPayloadBytes(
     return concat(
       version,
       hashBytes(p.proTxHash, 'proTxHash'),
-      integerBytes(p.collateralRollover ? 1 : 0, 2),
+      integerBytes((p.collateralRollover ? 1 : 0) | (p.nextOwnerLeafVersion === SHRINCS_OWNER ? 2 : 0), 2),
       ...(p.collateralRollover
         ? [
             integerBytes(p.collateralRollover.outputIndex, 4),
@@ -209,7 +233,7 @@ export function managementPayloadBytes(
             integerBytes(p.ownerKeyVersion, 4),
             ...(p.ownerKeyVersion
               ? [
-                  Uint8Array.of(checkSentryP2MRLeafVersion(p.ownerLeafVersion)),
+                  Uint8Array.of(ownerSuite(p.ownerLeafVersion)),
                   p.pqOwnerOpening,
                 ]
               : []),
@@ -269,7 +293,7 @@ export function managementPayload(
         : operation === 2
         ? 'rotateOperator'
         : undefined;
-    if (!kind || version !== 1 || ownerAuthority > P2MR_OWNER_AUTHORITY)
+    if (!kind || (version !== 1 && !(version === 2 && ownerAuthority === P2MR_OWNER_AUTHORITY)) || ownerAuthority > P2MR_OWNER_AUTHORITY)
       fail('UNSUPPORTED_ERA', 'Unknown global-operator payload');
   } else if (version !== 2 && version !== 3)
     fail(
@@ -305,19 +329,23 @@ export function managementPayload(
         ownerAuthority === P2MR_OWNER_AUTHORITY ? r.number(4) : 0;
     const ownerLeafVersion =
       ownerAuthority === P2MR_OWNER_AUTHORITY
-        ? checkSentryP2MRLeafVersion(r.number(1))
+        ? ownerSuite(r.number(1))
         : 0;
     const pqOwnerOpening =
-      ownerAuthority === P2MR_OWNER_AUTHORITY ? r.read(32) : empty;
+      ownerAuthority === P2MR_OWNER_AUTHORITY ? r.read(openingSize(ownerLeafVersion)) : empty;
+    const nextOwnerLeafVersion = version === 2 ? ownerSuite(r.number(1)) : SENTRY_SLH_P2MR_LEAF_VERSION;
+    if ((version === 2) !== (ownerLeafVersion === SHRINCS_OWNER || nextOwnerLeafVersion === SHRINCS_OWNER))
+      fail('INVALID_PAYLOAD', 'Noncanonical operator owner suite version');
     const pqOwnerCommitment =
       ownerAuthority === P2MR_OWNER_AUTHORITY ? r.read(32) : empty;
     const pqOwnerDerivationNonce =
       ownerAuthority === P2MR_OWNER_AUTHORITY ? r.read(32) : empty;
-    const ownerProof = r.read(
+    const ownerProof = ownerLeafVersion === SHRINCS_OWNER ? r.vector(SHRINCS_MAX_SIGNATURE) : r.read(
         ownerAuthority === P2MR_OWNER_AUTHORITY ? PQ_SIGNATURE_SIZE : 65
       ),
       primarySignature = r.read(PQ_SIGNATURE_SIZE);
     if (
+      (ownerLeafVersion === SHRINCS_OWNER && !validOwnerSignature(ownerLeafVersion, ownerProof)) ||
       (kind === 'rotateOperator' &&
         ownerAuthority === 0 &&
         nonzero(ownerProof)) ||
@@ -329,7 +357,8 @@ export function managementPayload(
       fail('INVALID_CANDIDATE', 'Invalid global-operator owner authorization');
     payload = {
       kind,
-      version: 1,
+      version: version as 1 | 2,
+      nextOwnerLeafVersion,
       ownerAuthority,
       proTxHash,
       candidate,
@@ -347,7 +376,7 @@ export function managementPayload(
       mode = r.number(2);
     if (
       type !== 0 ||
-      (mode !== 0 && !(version === 3 && (mode === 1 || mode === 2)))
+      (mode !== 0 && !(version === 3 && (mode >= 1 && mode <= 4)))
     )
       fail('INVALID_PAYLOAD', 'Unknown node type or mode');
     const collateralTxid = displayHash(r.read(32));
@@ -364,20 +393,21 @@ export function managementPayload(
       inputsHash = r.read(32);
     const pqVotingCommitment = version === 3 ? r.read(32) : empty,
       pqOwnerCommitment = version === 3 ? r.read(32) : empty;
+    const ownerLeafVersion = mode >= 3 ? SHRINCS_OWNER : SENTRY_SLH_P2MR_LEAF_VERSION;
     const boundCollateral =
-      mode === 1
+      mode === 1 || mode === 3
         ? {
             coldKeyCommitment: r.read(32),
-            opening: r.read(32),
+            opening: r.read(openingSize(ownerLeafVersion)),
             nonce: r.read(32),
           }
         : undefined;
-    const fundingCollateralKeyCommitment = mode === 2 ? r.read(32) : undefined;
+    const fundingCollateralKeyCommitment = (mode === 2 || mode === 4) ? r.read(32) : undefined;
     const p2mrFunding =
       internal &&
       /^5220[0-9a-f]{64}$/.test(tx.outputs[collateralVout]?.scriptHex ?? '');
     if (
-      (version === 3 && p2mrFunding) !== (mode === 2) ||
+      (version === 3 && p2mrFunding) !== (mode === 2 || mode === 4) ||
       (fundingCollateralKeyCommitment &&
         !nonzero(fundingCollateralKeyCommitment))
     )
@@ -403,8 +433,7 @@ export function managementPayload(
     const ownerProof = empty;
     if (
       reward > 10000 ||
-      primarySignature.length !==
-        (boundCollateral ? PQ_SIGNATURE_SIZE : internal ? 0 : 65) ||
+      (boundCollateral ? !validOwnerSignature(ownerLeafVersion, primarySignature) : primarySignature.length !== (internal ? 0 : 65)) ||
       (version === 2 &&
         (!nonzero(operatorPublicKey) ||
           !nonzero(ownerKeyId) ||
@@ -420,6 +449,7 @@ export function managementPayload(
       version,
       boundCollateral,
       fundingCollateralKeyCommitment,
+      ownerLeafVersion,
       collateralTxid,
       collateralVout,
       service,
@@ -438,10 +468,11 @@ export function managementPayload(
     const proTxHash = displayHash(r.read(32));
     hashBytes(proTxHash, 'proTxHash');
     const mode = r.number(2);
-    if (mode !== 0 && !(version === 3 && mode === 1))
+    if (mode !== 0 && !(version === 3 && mode <= 3))
       fail('INVALID_PAYLOAD', 'Unknown registrar mode');
+    const nextOwnerLeafVersion = mode & 2 ? SHRINCS_OWNER : SENTRY_SLH_P2MR_LEAF_VERSION;
     const collateralRollover =
-      mode === 1
+      mode & 1
         ? { outputIndex: r.number(4), keyCommitment: r.read(32) }
         : undefined;
     const operatorPublicKey = version === 2 ? r.read(48) : empty,
@@ -451,15 +482,15 @@ export function managementPayload(
     const pqVotingCommitment = version === 3 ? r.read(32) : empty;
     const ownerKeyVersion = version === 3 ? r.number(4) : 0;
     const ownerLeafVersion = ownerKeyVersion
-      ? checkSentryP2MRLeafVersion(r.number(1))
+      ? ownerSuite(r.number(1))
       : 0;
-    const pqOwnerOpening = ownerKeyVersion ? r.read(32) : empty;
+    const pqOwnerOpening = ownerKeyVersion ? r.read(openingSize(ownerLeafVersion)) : empty;
     const pqOwnerCommitment = version === 3 ? r.read(32) : empty;
     const pqOwnerDerivationNonce = ownerKeyVersion ? r.read(32) : empty;
     const primarySignature = r.vector(PQ_SIGNATURE_SIZE);
     const ownerProof = empty;
     if (
-      primarySignature.length !== (ownerKeyVersion ? PQ_SIGNATURE_SIZE : 65) ||
+      (ownerKeyVersion ? !validOwnerSignature(ownerLeafVersion, primarySignature) : primarySignature.length !== 65) ||
       (!ownerDraft && !!ownerKeyVersion !== nonzero(pqOwnerOpening)) ||
       (version === 2 && (!nonzero(operatorPublicKey) || !nonzero(votingKeyId)))
     )
@@ -477,6 +508,7 @@ export function managementPayload(
       pqOwnerOpening,
       pqOwnerDerivationNonce,
       collateralRollover,
+      nextOwnerLeafVersion,
       ownerKeyVersion,
       ownerLeafVersion,
       primarySignature,
@@ -661,6 +693,10 @@ function validateManagement(
     operation,
     ownerDraft
   );
+  if ((('ownerLeafVersion' in payload && payload.ownerLeafVersion === SHRINCS_OWNER) ||
+      ('nextOwnerLeafVersion' in payload && payload.nextOwnerLeafVersion === SHRINCS_OWNER)) &&
+      chain.genesisHash !== '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194')
+    fail('INVALID_NETWORK', 'SHRINCS owners require the Syscoin regtest genesis');
   const isGlobal =
     operation === 'registerOperator' || operation === 'rotateOperator';
   if (
@@ -810,6 +846,9 @@ export function buildSentryRegistration(
 ): SentryManagementRequest {
   const pq = o.chain.era === 'pq-v4';
   const bound = o.boundCollateral;
+  const ownerLeafVersion = ownerSuite(o.ownerLeafVersion ?? SENTRY_SLH_P2MR_LEAF_VERSION);
+  if (ownerLeafVersion === SHRINCS_OWNER && (!pq || (!bound && !o.fundingCollateralKeyCommitment)))
+    fail('INVALID_REQUEST', 'SHRINCS registration requires bound or funded PQ collateral');
   const internal = !nonzero(
     fromHex(o.collateralOutpoint.txid, 'collateral txid', 32)
   );
@@ -835,6 +874,7 @@ export function buildSentryRegistration(
   return fund(
     {
       kind: 'register',
+      ownerLeafVersion,
       version: pq ? 3 : 2,
       fundingCollateralKeyCommitment:
         o.fundingCollateralKeyCommitment === undefined
@@ -849,7 +889,7 @@ export function buildSentryRegistration(
               bound.coldKeyCommitment,
               'cold key commitment'
             ),
-            opening: new Uint8Array(32),
+            opening: new Uint8Array(openingSize(ownerLeafVersion)),
             nonce: new Uint8Array(32),
           }
         : undefined,
@@ -884,7 +924,7 @@ export function buildSentryRegistration(
       payoutScript: fromHex(o.payoutScript),
       primarySignature: new Uint8Array(
         bound
-          ? PQ_SIGNATURE_SIZE
+          ? (ownerLeafVersion === SHRINCS_OWNER ? 0 : PQ_SIGNATURE_SIZE)
           : nonzero(fromHex(o.collateralOutpoint.txid))
           ? 65
           : 0
@@ -923,6 +963,18 @@ export function validateRegistrarEnrollment(
     );
 }
 
+/** Size coin selection for the largest possible detached owner authorization before signing. */
+export function sentryManagementFundingScript(request: SentryManagementRequest): Uint8Array {
+  const { payload } = managementPayload(request.transactionHex, request.operation, isSentryOwnerDraft(request));
+  if ('ownerLeafVersion' in payload && payload.ownerLeafVersion === SHRINCS_OWNER) {
+    if (payload.kind === 'registerOperator' || payload.kind === 'rotateOperator')
+      payload.ownerProof = new Uint8Array(SHRINCS_MAX_SIGNATURE);
+    else if (payload.kind === 'updateRegistrar' || (payload.kind === 'register' && payload.boundCollateral))
+      payload.primarySignature = new Uint8Array(SHRINCS_MAX_SIGNATURE);
+  }
+  return opReturn(managementPayloadBytes(payload));
+}
+
 export function buildSentryRegistrarUpdate(
   o: BuildSentryRegistrarUpdate
 ): SentryManagementRequest {
@@ -943,6 +995,9 @@ export function buildSentryRegistrarUpdate(
       'PQ operator rotation uses a separate global-key operation'
     );
   validateOwnerRecord(o.node.pqOwnerRecord, false);
+  const ownerLeafVersion = ownerSuite(o.node.pqOwnerRecord?.leafVersion ?? SENTRY_SLH_P2MR_LEAF_VERSION);
+  const nextOwnerLeafVersion = ownerSuite(o.nextOwnerLeafVersion ?? ownerLeafVersion);
+  if (!pq && nextOwnerLeafVersion === SHRINCS_OWNER) fail('INVALID_REQUEST', 'SHRINCS requires PQ owner preparation');
   const payload: RegistrarPayload = {
     kind: 'updateRegistrar',
     version: pq ? 3 : 2,
@@ -971,11 +1026,11 @@ export function buildSentryRegistrarUpdate(
     pqOwnerCommitment: pq
       ? fromHex(o.pqOwnerCommitment ?? '00'.repeat(32), 'PQ owner key', 32)
       : new Uint8Array(),
-    ownerLeafVersion:
-      pq && o.node.pqOwnerRecord ? SENTRY_SLH_P2MR_LEAF_VERSION : 0,
+    nextOwnerLeafVersion,
+    ownerLeafVersion: pq && o.node.pqOwnerRecord ? ownerLeafVersion : 0,
     pqOwnerOpening:
       pq && o.node.pqOwnerRecord
-        ? fromHex(o.pqOwnerOpening ?? '00'.repeat(32), 'owner opening', 32)
+        ? fromHex(o.pqOwnerOpening ?? '00'.repeat(openingSize(ownerLeafVersion)), 'owner opening', openingSize(ownerLeafVersion))
         : new Uint8Array(),
     pqOwnerDerivationNonce:
       pq && o.node.pqOwnerRecord
@@ -1001,7 +1056,7 @@ export function buildSentryRegistrarUpdate(
       : undefined,
     ownerKeyVersion: pq ? o.node.pqOwnerRecord?.keyVersion ?? 0 : 0,
     primarySignature: new Uint8Array(
-      pq && o.node.pqOwnerRecord ? PQ_SIGNATURE_SIZE : 65
+      pq && o.node.pqOwnerRecord ? (ownerLeafVersion === SHRINCS_OWNER ? 0 : PQ_SIGNATURE_SIZE) : 65
     ),
     ownerProof: new Uint8Array(),
   };
@@ -1021,18 +1076,24 @@ export function buildSentryOperatorUpdate(
     fail('UNSUPPORTED_OPERATION', 'Unknown operator update mode');
   validateOwnerRecord(o.node.pqOwnerRecord, o.chain.era === 'pq-v4');
   const pqOwner = !!o.node.pqOwnerRecord;
+  const ownerLeafVersion = ownerSuite(o.node.pqOwnerRecord?.leafVersion ?? SENTRY_SLH_P2MR_LEAF_VERSION);
+  const nextOwnerLeafVersion = ownerSuite(o.nextOwnerLeafVersion ?? ownerLeafVersion);
+  const extended = ownerLeafVersion === SHRINCS_OWNER || nextOwnerLeafVersion === SHRINCS_OWNER;
+  if (extended && !pqOwner)
+    fail('INVALID_REQUEST', 'Extended global owner suites require a P2MR owner');
   return fund(
     {
       kind: o.mode === 'initial' ? 'registerOperator' : 'rotateOperator',
-      version: 1,
+      version: extended ? 2 : 1,
+      nextOwnerLeafVersion,
       ownerAuthority: pqOwner ? P2MR_OWNER_AUTHORITY : 0,
       proTxHash: o.node.proTxHash,
       candidate: { ...o.candidate },
       inputsHash: new Uint8Array(32),
       ownerKeyVersion: pqOwner ? o.node.pqOwnerRecord!.keyVersion : 0,
-      ownerLeafVersion: pqOwner ? SENTRY_SLH_P2MR_LEAF_VERSION : 0,
+      ownerLeafVersion: pqOwner ? ownerLeafVersion : 0,
       pqOwnerOpening: pqOwner
-        ? fromHex(o.pqOwnerOpening ?? '00'.repeat(32), 'owner opening', 32)
+        ? fromHex(o.pqOwnerOpening ?? '00'.repeat(openingSize(ownerLeafVersion)), 'owner opening', openingSize(ownerLeafVersion))
         : new Uint8Array(),
       pqOwnerCommitment: pqOwner
         ? fromHex(
@@ -1049,7 +1110,7 @@ export function buildSentryOperatorUpdate(
           ).reverse()
         : new Uint8Array(),
       primarySignature: new Uint8Array(PQ_SIGNATURE_SIZE),
-      ownerProof: new Uint8Array(pqOwner ? PQ_SIGNATURE_SIZE : 65),
+      ownerProof: new Uint8Array(pqOwner ? (ownerLeafVersion === SHRINCS_OWNER ? 0 : PQ_SIGNATURE_SIZE) : 65),
     },
     o.chain,
     o.inputs,

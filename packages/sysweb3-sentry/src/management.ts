@@ -40,6 +40,10 @@ import {
 } from './management-codec.js';
 import {
   SENTRY_SLH_P2MR_LEAF_VERSION,
+  SENTRY_SHRINCS_OWNER_SUITE,
+  SENTRY_SHRINCS_OWNER_CONTEXT,
+  SYSCOIN_REGTEST_GENESIS,
+  regtestShrincsPaymentOpening,
   boundCollateralP2MRRoot,
   sentryColdKeyCommitment,
   verifyP2MRLeafSignature,
@@ -58,6 +62,7 @@ import { importSentryOperatorKey } from './signing.js';
 import type {
   SentryAuthorityKey,
   SentryAuthorityRole,
+  SentryShrincsOwnerCrypto,
   SentryAuthorityScheme,
   SentryManagementContext,
   SentryManagementRequest,
@@ -74,7 +79,8 @@ export function sentryKeyId(publicKeyHex: string): string {
 export async function importSentryAuthorityKey(
   role: SentryAuthorityRole,
   scheme: SentryAuthorityScheme,
-  secretKeyHex: string
+  secretKeyHex: string,
+  crypto?: SentryShrincsOwnerCrypto
 ): Promise<SentryAuthorityKey> {
   if (
     !['owner', 'operator', 'collateral', 'voting'].includes(role) ||
@@ -82,6 +88,17 @@ export async function importSentryAuthorityKey(
     (role !== 'operator' && scheme === 'bls-basic')
   )
     fail('INVALID_KEY_ROLE', 'Key scheme cannot authorize this node role');
+  if (scheme === 'shrincs-sha256') {
+    if (role !== 'owner' || !crypto) fail('INVALID_KEY_ROLE', 'SHRINCS owner signer required');
+    const seed = fromHex(secretKeyHex, 'SHRINCS owner seed', 48);
+    try {
+      const publicKey = await crypto.derivePublicKey(seed);
+      if (publicKey.length !== 48 || !nonzero(publicKey)) fail('INVALID_KEY', 'Invalid owner key');
+      return { role, scheme, publicKey: hex(publicKey), secretKey: hex(seed) };
+    } finally {
+      seed.fill(0);
+    }
+  }
   if (scheme !== 'secp256k1')
     return { ...(await importSentryOperatorKey(scheme, secretKeyHex)), role };
   const secret = fromHex(secretKeyHex, 'secp256k1 key', 32);
@@ -175,7 +192,7 @@ function checkRegisteredCollateral(
       (binding &&
         hex(p.pqOwnerCommitment) ===
           binding.bootstrapOwnerRoot.toLowerCase()) ||
-      (nonzero(p.pqOwnerOpening) &&
+      (p.ownerLeafVersion === SENTRY_SLH_P2MR_LEAF_VERSION && nonzero(p.pqOwnerOpening) &&
         opensCollateral(
           genesis,
           script,
@@ -213,6 +230,13 @@ function opensCollateral(
   return script === '5220' + sentryP2MRRoot(genesis, 'collateral', publicKey);
 }
 
+function checkOwnerPayoutKey(suite: number, genesis: string, key: string, ...scripts: string[]): void {
+  if (suite !== SENTRY_SHRINCS_OWNER_SUITE) return checkPaymentPayoutKey(genesis, key, ...scripts);
+  const payment = regtestShrincsPaymentOpening(genesis, key).scriptPubKey;
+  if (scripts.some((script) => script.toLowerCase() === payment))
+    fail('KEY_REUSE', 'A payment payout cannot use an exposed owner key');
+}
+
 function checkOwnerOpening(
   currentRoot: string,
   payload: Extract<
@@ -234,7 +258,7 @@ function checkOwnerOpening(
     fail('WRONG_KEY', 'Owner opening does not match the registered P2MR root');
   }
   if (
-    votingCommitment &&
+    payload.ownerLeafVersion === SENTRY_SLH_P2MR_LEAF_VERSION && votingCommitment &&
     sentryP2MRRoot(
       genesisHash,
       'voting',
@@ -269,7 +293,7 @@ function addAuth(
   fromHex(
     keyIdentity,
     'authorization key identity',
-    scheme === 'secp256k1' ? 20 : scheme === 'bls-basic' ? 48 : 32
+    scheme === 'secp256k1' ? 20 : scheme === 'bls-basic' || (scheme === 'shrincs-sha256' && digest.length > 0) ? 48 : 32
   );
   if (!nonzero(fromHex(keyIdentity)))
     fail('INVALID_KEY', 'Authorization key cannot be empty');
@@ -321,6 +345,15 @@ function reviewManagement(
     undefined,
     ownerDraft
   );
+  const shrincs = 'ownerLeafVersion' in p && p.ownerLeafVersion === SENTRY_SHRINCS_OWNER_SUITE;
+  const shrincsSuccessor = 'nextOwnerLeafVersion' in p && p.nextOwnerLeafVersion === SENTRY_SHRINCS_OWNER_SUITE;
+  if ((shrincs || shrincsSuccessor) &&
+      (context.allowShrincsOwner !== true || request.chain.genesisHash !== SYSCOIN_REGTEST_GENESIS))
+    fail('UNSUPPORTED_ERA', 'Core has not activated SHRINCS owner authorization');
+  if (owner && isEnrolledOwnerPayload(p) &&
+      p.ownerLeafVersion !== (owner.leafVersion ?? SENTRY_SLH_P2MR_LEAF_VERSION))
+    fail('INVALID_OWNER', 'Incumbent owner suite differs from the registered record');
+  const ownerScheme = shrincs ? 'shrincs-sha256' : 'slh-dsa-shake-128s';
   validateOwnerRecord(
     owner,
     request.chain.era === 'pq-v4' &&
@@ -344,6 +377,10 @@ function reviewManagement(
   );
   const authorizations: SentryRequiredAuthorization[] = [],
     fields: Record<string, string> = {};
+  if ('ownerLeafVersion' in p && p.ownerLeafVersion !== undefined)
+    fields.ownerLeafVersion = String(p.ownerLeafVersion);
+  if ('nextOwnerLeafVersion' in p && p.nextOwnerLeafVersion !== undefined)
+    fields.nextOwnerLeafVersion = String(p.nextOwnerLeafVersion);
   if (ownerDraft && isEnrolledOwnerPayload(p)) {
     if (!owner)
       fail('OWNER_DOWNGRADE', 'Blind draft requires an enrolled owner');
@@ -374,7 +411,7 @@ function reviewManagement(
       node.operatorPayoutScript
     );
     if (p.ownerAuthority === P2MR_OWNER_AUTHORITY && !ownerDraft)
-      checkPaymentPayoutKey(
+      checkOwnerPayoutKey(p.ownerLeafVersion,
         context.chain.genesisHash,
         hex(p.pqOwnerOpening),
         node.payoutScript,
@@ -524,6 +561,7 @@ function reviewManagement(
                 integerBytes(p.ownerKeyVersion, 4),
                 Uint8Array.of(p.ownerLeafVersion),
                 fromHex(owner.commitment),
+                ...(p.version === 2 ? [Uint8Array.of(p.nextOwnerLeafVersion!)] : []),
                 p.pqOwnerCommitment,
                 p.pqOwnerDerivationNonce,
               ]
@@ -534,7 +572,7 @@ function reviewManagement(
         authorizations,
         'owner',
         'owner',
-        owner ? 'slh-dsa-shake-128s' : 'secp256k1',
+        owner ? ownerScheme : 'secp256k1',
         owner
           ? ownerDraft
             ? owner.commitment
@@ -542,7 +580,7 @@ function reviewManagement(
           : node.ownerKeyId,
         ownerDraft ? new Uint8Array() : ownerHash,
         p.ownerProof,
-        owner ? domain : undefined
+        owner ? (shrincs ? SENTRY_SHRINCS_OWNER_CONTEXT : domain) : undefined
       );
     }
     if (p.kind === 'registerOperator') {
@@ -642,7 +680,7 @@ function reviewManagement(
         const genesis = context.chain.genesisHash;
         const bootstrapRoot = ownerDraft
           ? request.bootstrapOwnerRoot!
-          : sentryP2MRRoot(genesis, 'owner', hex(opening));
+          : sentryP2MRRoot(genesis, 'owner', hex(opening), p.ownerLeafVersion);
         const cold = displayHash(coldKeyCommitment);
         if (
           (request.bootstrapOwnerRoot &&
@@ -661,11 +699,10 @@ function reviewManagement(
           hex(p.pqVotingCommitment) === bootstrapRoot ||
           (!ownerDraft &&
             (hex(p.pqOwnerCommitment) === bootstrapRoot ||
-              sentryColdKeyCommitment(genesis, hex(opening)) === cold ||
-              sentryP2MRRoot(genesis, 'voting', hex(opening)) ===
-                hex(p.pqVotingCommitment) ||
-              '5220' + sentryP2MRRoot(genesis, 'payment', hex(opening)) ===
-                payout))
+              (!shrincs && (sentryColdKeyCommitment(genesis, hex(opening)) === cold ||
+                sentryP2MRRoot(genesis, 'voting', hex(opening)) === hex(p.pqVotingCommitment))) ||
+              (shrincs ? regtestShrincsPaymentOpening(genesis, hex(opening)).scriptPubKey :
+                '5220' + sentryP2MRRoot(genesis, 'payment', hex(opening))) === payout))
         )
           fail(
             'KEY_REUSE',
@@ -729,11 +766,11 @@ function reviewManagement(
           authorizations,
           'owner',
           'owner',
-          'slh-dsa-shake-128s',
+          ownerScheme,
           ownerDraft ? bootstrapRoot : hex(opening),
           digest,
           p.primarySignature,
-          domain
+          shrincs ? SENTRY_SHRINCS_OWNER_CONTEXT : domain
         );
       } else {
         const collateralKeyId = /^0014[0-9a-f]{40}$/.test(script)
@@ -896,7 +933,7 @@ function reviewManagement(
             hex(p.payoutScript)
           );
         if (node.pqOwnerRecord && !ownerDraft)
-          checkPaymentPayoutKey(
+          checkOwnerPayoutKey(p.ownerLeafVersion,
             context.chain.genesisHash,
             hex(p.pqOwnerOpening),
             hex(p.payoutScript),
@@ -922,7 +959,7 @@ function reviewManagement(
               context.chain.genesisHash,
               hex(p.collateralRollover.keyCommitment)
             );
-          const opening = nonzero(p.pqOwnerOpening)
+          const opening = !shrincs && nonzero(p.pqOwnerOpening)
             ? hex(p.pqOwnerOpening)
             : undefined;
           const exposedKeys = [operator, opening].filter(
@@ -985,7 +1022,7 @@ function reviewManagement(
           if (
             owner.keyVersion < 1 ||
             owner.activatedHeight < 0 ||
-            p.primarySignature.length !== 7856
+            (!shrincs && p.primarySignature.length !== 7856)
           )
             fail('INVALID_OWNER', 'Invalid current PQ owner record/signature');
           if (!ownerDraft)
@@ -999,11 +1036,11 @@ function reviewManagement(
             authorizations,
             'owner',
             'owner',
-            'slh-dsa-shake-128s',
+            ownerScheme,
             ownerDraft ? owner.commitment : hex(p.pqOwnerOpening),
             ownerDraft ? new Uint8Array() : digest,
             p.primarySignature,
-            'SYS_PQ_OWNER_UPDATE_V1'
+            shrincs ? SENTRY_SHRINCS_OWNER_CONTEXT : 'SYS_PQ_OWNER_UPDATE_V1'
           );
         } else {
           if (p.primarySignature.length !== 65)
@@ -1103,11 +1140,19 @@ function signatureFor(
 async function verifyAuthority(
   signature: Uint8Array,
   auth: SentryRequiredAuthorization,
-  payload: ManagementPayload
+  payload: ManagementPayload,
+  crypto?: SentryShrincsOwnerCrypto
 ): Promise<boolean> {
   if (!nonzero(signature)) return false;
   const digest = fromHex(auth.digest);
   try {
+    if (auth.scheme === 'shrincs-sha256') {
+      if (auth.role !== 'owner' || auth.context !== SENTRY_SHRINCS_OWNER_CONTEXT) return false;
+      const publicKey = fromHex(auth.keyIdentity, 'owner opening', 48);
+      if (crypto) return await crypto.verify(publicKey, digest, auth.context, signature);
+      const { verifyShrincsOwner } = await import('./shrincs-verifier.js');
+      return await verifyShrincsOwner(publicKey, digest, signature);
+    }
     if (auth.scheme === 'secp256k1') {
       if (signature.length !== 65 || signature[0] < 31 || signature[0] > 34)
         return false;
@@ -1169,14 +1214,15 @@ async function verifyAuthority(
 
 export async function verifySentryManagementOperation(
   value: unknown,
-  context: SentryManagementContext
+  context: SentryManagementContext,
+  crypto?: SentryShrincsOwnerCrypto
 ): Promise<boolean> {
   try {
     const request = validateSentryManagementRequest(value),
       review = reviewSentryManagementOperation(request, context);
     const { payload } = managementPayload(request.transactionHex);
     for (const auth of review.authorizations)
-      if (!(await verifyAuthority(signatureFor(payload, auth), auth, payload)))
+      if (!(await verifyAuthority(signatureFor(payload, auth), auth, payload, crypto)))
         return false;
     return true;
   } catch {
@@ -1188,7 +1234,8 @@ export async function signSentryManagementOperation(
   value: unknown,
   context: SentryManagementContext,
   importedKey: SentryAuthorityKey,
-  authorizationId?: SentryRequiredAuthorization['id']
+  authorizationId?: SentryRequiredAuthorization['id'],
+  crypto?: SentryShrincsOwnerCrypto
 ): Promise<SentryManagementResponse> {
   context = {
     ...context,
@@ -1226,7 +1273,8 @@ export async function signSentryManagementOperation(
   const key = await importSentryAuthorityKey(
     importedKey.role,
     importedKey.scheme,
-    importedKey.secretKey
+    importedKey.secretKey,
+    crypto
   );
   if (key.publicKey !== importedKey.publicKey.toLowerCase())
     fail('KEY_MISMATCH', 'Imported authority key identity changed');
@@ -1253,7 +1301,8 @@ export async function signSentryManagementOperation(
       !(await verifyAuthority(
         signatureFor(payload, existing),
         existing,
-        payload
+        payload,
+        crypto
       ))
     )
       fail('INVALID_SIGNATURE', 'Another authority signature is invalid');
@@ -1261,7 +1310,10 @@ export async function signSentryManagementOperation(
     digest = fromHex(auth.digest);
   let signature: Uint8Array;
   try {
-    if (key.scheme === 'secp256k1') {
+    if (key.scheme === 'shrincs-sha256') {
+      if (!crypto || auth.context !== SENTRY_SHRINCS_OWNER_CONTEXT) fail('INVALID_KEY_ROLE', 'SHRINCS owner signer required');
+      signature = await crypto.sign(secret, digest, auth.context);
+    } else if (key.scheme === 'secp256k1') {
       const { secp256k1 } = await import('@noble/curves/secp256k1.js');
       signature = secp256k1.sign(digest, secret, {
         prehash: false,
@@ -1293,7 +1345,7 @@ export async function signSentryManagementOperation(
     secret.fill(0);
     digest.fill(0);
   }
-  if (!(await verifyAuthority(signature!, auth, payload)))
+  if (!(await verifyAuthority(signature!, auth, payload, crypto)))
     fail('SIGNATURE_FAILED', 'Authority signature did not verify');
   if (
     (payload.kind === 'registerOperator' ||
@@ -1311,14 +1363,14 @@ export async function signSentryManagementOperation(
     operation: request.operation,
     transactionHex: next.transactionHex,
     signedAuthorization: auth.id,
-    complete: await verifySentryManagementOperation(next, context),
+    complete: await verifySentryManagementOperation(next, context, crypto),
   };
 }
 
 export function bindSentryOwnerDraft(
   value: unknown,
   context: SentryManagementContext,
-  local: Required<SentryOwnerOpening>
+  local: Required<Omit<SentryOwnerOpening, 'nextOwnerLeafVersion'>> & Pick<SentryOwnerOpening, 'nextOwnerLeafVersion'>
 ): SentryManagementRequest {
   const request = validateSentryOwnerDraft(value);
   reviewSentryOwnerDraft(request, context);
@@ -1333,6 +1385,10 @@ export function bindSentryOwnerDraft(
     !isEnrolledOwnerPayload(payload)
   )
     fail('INVALID_OWNER_DRAFT', 'Expected an owner authorization');
+  const expectedSuite = payload.kind === 'register' ? payload.ownerLeafVersion : payload.nextOwnerLeafVersion;
+  if (local.nextOwnerLeafVersion !== undefined &&
+      local.nextOwnerLeafVersion !== (expectedSuite ?? SENTRY_SLH_P2MR_LEAF_VERSION))
+    fail('OWNER_INTENT', 'Locally selected successor suite differs from approved transaction');
   const successor = fromHex(local.pqOwnerCommitment, 'successor root', 32);
   const nonce = fromHex(
     local.pqOwnerDerivationNonce,
@@ -1351,7 +1407,7 @@ export function bindSentryOwnerDraft(
       'Automatic owner rotation requires a fresh derived address and nonce'
     );
   }
-  const opening = fromHex(local.pqOwnerOpening, 'current owner opening', 32);
+  const opening = fromHex(local.pqOwnerOpening, 'current owner opening', payload.ownerLeafVersion === SENTRY_SHRINCS_OWNER_SUITE ? 48 : 32);
   if (payload.kind === 'register') {
     payload.boundCollateral!.opening = opening;
     payload.boundCollateral!.nonce = nonce;
@@ -1399,7 +1455,8 @@ export function matchesSentryManagementIntent(
           sentryP2MRRoot(
             a.chain.genesisHash,
             'owner',
-            hex(opened.boundCollateral.opening)
+            hex(opened.boundCollateral.opening),
+            opened.ownerLeafVersion
           ) !== a.bootstrapOwnerRoot ||
           (b.bootstrapOwnerRoot &&
             a.bootstrapOwnerRoot !== b.bootstrapOwnerRoot)
@@ -1430,8 +1487,13 @@ export function matchesSentryManagementIntent(
       outputIndex: number
     ): string => {
       const tx = decodeSentryTransaction(req.transactionHex);
-      payload.primarySignature.fill(0);
-      payload.ownerProof.fill(0);
+      const shrincs = 'ownerLeafVersion' in payload && payload.ownerLeafVersion === SENTRY_SHRINCS_OWNER_SUITE;
+      if (shrincs && (payload.kind === 'registerOperator' || payload.kind === 'rotateOperator'))
+        payload.ownerProof = new Uint8Array();
+      else payload.ownerProof.fill(0);
+      if (shrincs && (payload.kind === 'updateRegistrar' || (payload.kind === 'register' && payload.boundCollateral)))
+        payload.primarySignature = new Uint8Array();
+      else payload.primarySignature.fill(0);
       tx.outputs[outputIndex].scriptHex = hex(
         opReturn(managementPayloadBytes(payload))
       );
@@ -1499,7 +1561,7 @@ export function getSentryManagementCapabilities() {
       'rotateOperator',
     ] as const,
     roles: ['collateral', 'owner', 'operator', 'voting'] as const,
-    schemes: ['secp256k1', 'bls-basic', 'slh-dsa-shake-128s'] as const,
+    schemes: ['secp256k1', 'bls-basic', 'slh-dsa-shake-128s', 'shrincs-sha256'] as const,
     externalCollateralOnly: false,
     boundCollateralRegistration: true,
     selectedFundingRegistration: true,
