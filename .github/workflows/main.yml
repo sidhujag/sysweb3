@@ -70,6 +70,8 @@ jobs:
           # forceExit preserves the test result; it does not skip assertions.
           NODE_ENV=test node ../../node_modules/jest/bin/jest.js --config jest.config.js --runInBand --silent --forceExit \
             test/payment-p2mr.spec.ts \
+            test/payment-hd-account.spec.ts \
+            test/payment-slip27.spec.ts \
             test/unit/storage-core.spec.ts \
             test/unit/keyring-manager/device-unlock.spec.ts \
             test/unit/keyring-manager/software-entry.spec.ts \

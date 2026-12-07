@@ -381,9 +381,24 @@ async function finalizePaymentInputs(
   return psbt;
 }
 
+export type PaymentSource =
+  | string
+  | import('./payment-slip27').Slip27PaymentAccount;
+
+function paymentChild(
+  source: PaymentSource,
+  genesis: string,
+  branch: 0 | 1,
+  index: number
+) {
+  return typeof source === 'string'
+    ? deriveP2MRPaymentChildBackup(source, genesis, branch, index)
+    : source.childBackup(branch, index);
+}
+
 /** Only the returned script roots and their indices may leave the wallet. */
 export async function derivePaymentWindow(
-  backup: string,
+  backup: PaymentSource,
   network: INetwork,
   range: PaymentWindowRequest,
   ports: RegtestShrincsPorts,
@@ -391,7 +406,8 @@ export async function derivePaymentWindow(
 ): Promise<PaymentWindow> {
   validatePaymentRange(range.receiveStart, range.count);
   validatePaymentRange(range.changeStart, range.count);
-  const shrincs = backup.startsWith('sysshrincsdev1:');
+  const shrincs =
+    typeof backup !== 'string' || backup.startsWith('sysshrincsdev1:');
   const { genesisHash, hrp } = shrincs
     ? regtestPaymentNetwork(network)
     : paymentP2MRNetwork(network);
@@ -401,7 +417,7 @@ export async function derivePaymentWindow(
     const start = branch === 0 ? range.receiveStart : range.changeStart;
     for (let offset = 0; offset < range.count; offset++) {
       guard();
-      const child = await deriveP2MRPaymentChildBackup(
+      const child = await paymentChild(
         backup,
         genesisHash,
         branch,
@@ -432,7 +448,7 @@ export async function derivePaymentWindow(
 
 export async function signPaymentWindowPsbt(
   psbt: Psbt,
-  backup: string,
+  backup: PaymentSource,
   descriptor: string,
   network: INetwork,
   ports: RegtestShrincsPorts,
@@ -441,7 +457,8 @@ export async function signPaymentWindowPsbt(
   freshParentAccountId?: number,
   watchPages: readonly string[] = []
 ) {
-  const shrincs = backup.startsWith('sysshrincsdev1:');
+  const shrincs =
+    typeof backup !== 'string' || backup.startsWith('sysshrincsdev1:');
   const { genesisHash, hrp } = shrincs
     ? await requireShrincsNetwork(network, ports, guard)
     : paymentP2MRNetwork(network);
@@ -517,7 +534,7 @@ export async function signPaymentWindowPsbt(
         continue;
       processed.add(child.root);
       current();
-      const secret = await deriveP2MRPaymentChildBackup(
+      const secret = await paymentChild(
         backup,
         genesisHash,
         branch,
@@ -531,7 +548,9 @@ export async function signPaymentWindowPsbt(
           child.address,
           ports,
           current,
-          branch === 0 && child.index === 0 ? freshParentAccountId : undefined
+          typeof backup === 'string' && branch === 0 && child.index === 0
+            ? freshParentAccountId
+            : undefined
         );
       else
         await signP2MRPaymentPsbt(

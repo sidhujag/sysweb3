@@ -102,6 +102,52 @@ test('fresh and offline-restored default HD accounts reserve separate receive an
   assert.equal(restored.change[0].address, c);
   assert.equal(restored.change[1].address, c2);
   assert.equal(account.paymentIdentity, pending.paymentIdentity);
+  assert.equal(account.paymentKeyDerivation, 'slip27-shrincs-v1');
+  assert.equal(account.xprv, '');
+  const unknownScheme = { paymentKeyDerivation: 'future' } as any;
+  await expect(
+    ring.deriveSyscoinHDAccount(0, undefined, unknownScheme)
+  ).rejects.toThrow('Unsupported');
+  await expect(
+    ring.deriveP2MRPaymentWindow({
+      ...unknownScheme,
+      accountIndex: 0,
+      receiveStart: 0,
+      changeStart: 0,
+      count: 1,
+    })
+  ).rejects.toThrow('Unsupported');
+  state.accounts.HDAccount[0] = { ...account, ...unknownScheme };
+  await expect(
+    ring.deriveP2MRPaymentWindow({ receiveStart: 0, changeStart: 0, count: 1 })
+  ).rejects.toThrow('Unsupported');
+  state.accounts.HDAccount[0] = account;
+  await expect(
+    ring.deriveP2MRPaymentWindow({
+      paymentKeyDerivation: 'pali-development-v1',
+      receiveStart: 0,
+      changeStart: 0,
+      count: 1,
+    })
+  ).rejects.toThrow('does not match');
+  const portable = await ring.generateRegtestShrincsPaymentBackup();
+  const imported = await ring.importAccount(portable.backup);
+  const next = await ring.deriveP2MRPaymentWindow({
+    accountIndex: portable.paymentDerivationIndex,
+    receiveStart: 0,
+    changeStart: 0,
+    count: 2,
+  });
+  const { parsePaymentWindow } = await import('../src/payment-window');
+  const importedPage = parsePaymentWindow(
+    imported.xpub,
+    imported.xpub.split(':')[1]!,
+    'bcrt'
+  );
+  assert.equal(imported.paymentKeyDerivation, undefined);
+  assert.equal(next.receive[0].address, imported.address);
+  assert.notEqual(next.receive[1].address, importedPage.receive[1].address);
+  assert.notEqual(next.change[0].address, importedPage.change[0].address);
   await ring.destroy();
 });
 
@@ -160,10 +206,15 @@ test('recovering used children seeds both durable counters before concurrent iss
     assert.equal(new Set(addresses).size, 3);
     assert.deepEqual(saved, { receivingIndex: 10, changeIndex: 5 });
 
+    const old = await ring.deriveSyscoinHDAccount(0, undefined, {
+      paymentKeyDerivation: 'pali-development-v1',
+    });
+    assert.notEqual(old.xpub, account.xpub);
+    assert.notEqual(old.paymentIdentity, account.paymentIdentity);
     const legacy = {
-      ...account,
+      ...old,
       isImported: true,
-      xpub: account.address,
+      xpub: old.address,
       paymentProfile: undefined,
     };
     state.accounts.Imported[0] = legacy;
@@ -171,7 +222,7 @@ test('recovering used children seeds both durable counters before concurrent iss
     const migrated = await ring.migrateSingleAddressP2MRPaymentAccount();
     assert.equal(migrated.address, legacy.address);
     assert.equal(migrated.xprv, legacy.xprv);
-    assert.equal(migrated.xpub, account.xpub);
+    assert.equal(migrated.xpub, old.xpub);
     const nextChild = await ring.deriveSyscoinHDAccount(1);
     // An older installation imported this mnemonic child and has since rotated the displayed address.
     state.accounts.Imported[1] = {

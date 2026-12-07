@@ -374,7 +374,8 @@ export interface ISyscoinTransactions {
 export interface IKeyringManager {
   // Core keyring functionality
   addNewAccount: (
-    label?: string, options?: { legacySyscoin?: true }
+    label?: string,
+    options?: { legacySyscoin?: true }
   ) => Promise<IKeyringAccountState>;
   createSmartAccount: (
     params: ICreateSmartAccountParams
@@ -452,7 +453,11 @@ export interface IKeyringManager {
     range: import('./payment-window').PaymentWindowRequest
   ) => Promise<IKeyringAccountState>;
   deriveSyscoinHDAccount: (
-    accountId: number, label?: string
+    accountId: number,
+    label?: string,
+    options?: {
+      paymentKeyDerivation: import('./payment-slip27').PaymentKeyDerivation;
+    }
   ) => Promise<IKeyringAccountState>;
   restoreLegacySyscoinAccount: (
     accountIndex: number,
@@ -466,6 +471,7 @@ export interface IKeyringManager {
     range: import('./payment-window').PaymentWindowRequest & {
       accountIndex?: number;
       suite?: 'regtest-shrincs' | 'slh';
+      paymentKeyDerivation?: import('./payment-slip27').PaymentKeyDerivation;
     }
   ) => Promise<import('./payment-window').PaymentWindow>;
   previewP2MRPaymentBackup: (encoded: string) => Promise<{
@@ -629,6 +635,7 @@ interface IValidateZprvResponse {
 }
 
 export interface IKeyringAccountState<TSmartAccountMetadata = any> {
+  paymentKeyDerivation?: 'slip27-shrincs-v1';
   paymentSuite?: 'regtest-shrincs';
   paymentCommitment?: string;
   paymentIdentity?: string;

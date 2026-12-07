@@ -566,3 +566,69 @@ test('portable receive/0, receive and change paths recover and authorize their o
   expect(pageCount).toBe(2);
   expect(recovered.nextChange).toBe(20);
 });
+
+test('ordinary mnemonic receive/0 only uses a stateless signature even when an enrollment port exists', async () => {
+  const { Slip27PaymentAccount } = await import('../src/payment-slip27');
+  const { derivePaymentWindow, signPaymentWindowPsbt } = await import(
+    '../src/payment-p2mr'
+  );
+  const source = Slip27PaymentAccount.fromMnemonic(
+    'abandon '.repeat(11) + 'about',
+    1,
+    0
+  );
+  const active = { ...network, chainId: 31337, slip44: 1 };
+  const short = jest.fn(async () => {
+    throw new Error('Unexpected short signer');
+  });
+  const stateless = jest.fn(async () => 'ff' + '42'.repeat(5776));
+  const ports = {
+    requireRegtestShrincsPayment: async () => undefined,
+    deriveRegtestShrincsPaymentPublicKey: async (seed: string) => seed,
+    signRegtestShrincsPayment: stateless,
+    signFreshRegtestShrincsPayment: short,
+    verifyRegtestShrincsPayment: async () => true,
+  };
+  const guard = () => undefined;
+  try {
+    const page = await derivePaymentWindow(
+      source,
+      active,
+      { receiveStart: 0, changeStart: 0, count: 1 },
+      ports,
+      guard
+    );
+    const parent = new Transaction();
+    parent.addInput(Buffer.alloc(32, 17), 0);
+    parent.addOutput(
+      Buffer.from('5220' + page.receive[0]!.root, 'hex'),
+      100000n
+    );
+    const psbt = new Psbt();
+    psbt.setVersion(2);
+    psbt.addInput({
+      hash: parent.getHash(),
+      index: 0,
+      nonWitnessUtxo: parent.toBuffer(),
+    });
+    psbt.addOutput({
+      script: Buffer.from('0014' + '11'.repeat(20), 'hex'),
+      value: 90000n,
+    });
+    await signPaymentWindowPsbt(
+      psbt,
+      source,
+      page.descriptor,
+      active,
+      ports,
+      guard,
+      undefined,
+      0
+    );
+    expect(short).not.toHaveBeenCalled();
+    expect(stateless).toHaveBeenCalledTimes(1);
+    expect(psbt.extractTransaction().ins[0]!.witness[0]).toHaveLength(5777);
+  } finally {
+    source.destroy();
+  }
+});

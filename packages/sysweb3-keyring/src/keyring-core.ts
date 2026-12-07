@@ -1,3 +1,9 @@
+import {
+  Slip27PaymentAccount,
+  paymentKeyDerivation,
+  type PaymentKeyDerivation,
+} from './payment-slip27';
+import type { PaymentSource } from './payment-p2mr';
 import ecc from '@bitcoinerlab/secp256k1';
 import {
   INetwork,
@@ -1997,6 +2003,10 @@ export class KeyringCore<
         throw new Error('Account not found');
       }
 
+      if (account.paymentKeyDerivation === 'slip27-shrincs-v1')
+        throw new Error(
+          'Back up the mnemonic to recover this HD payment account'
+        );
       // Decrypt the stored private key using secure method
       const decryptedPrivateKey = this.withSecureData((sessionPwd) => {
         const decrypted = CryptoJS.AES.decrypt(
@@ -2048,7 +2058,12 @@ export class KeyringCore<
     /^(xpub|tpub|zpub|vpub)/i.test(s || '');
 
   private isWatchOnlyAccount(a: IKeyringAccountState): boolean {
-    if (a.isLedgerWallet || a.isTrezorWallet) return false;
+    if (
+      a.isLedgerWallet ||
+      a.isTrezorWallet ||
+      (!a.isImported && a.paymentKeyDerivation === 'slip27-shrincs-v1')
+    )
+      return false;
     if (!a.xprv || a.xprv === '') {
       if (a.xpub === a.address) return true; // single-address imported
       if (this.isXpubLike(a.xpub) || this.isDescriptor(a.xpub)) return true; // xpub/descriptor watch-only
@@ -2753,6 +2768,43 @@ export class KeyringCore<
     return { address, publicKey };
   }
 
+  private async withPaymentSource<T>(
+    account: IKeyringAccountState,
+    operation: (source: PaymentSource) => Promise<T>
+  ): Promise<T> {
+    if (
+      paymentKeyDerivation(
+        account.paymentKeyDerivation,
+        'pali-development-v1'
+      ) === 'pali-development-v1'
+    )
+      return operation(this.paymentBackup(account));
+    if (account.isImported || account.paymentDerivationIndex !== account.id)
+      throw new Error('Invalid mnemonic payment account');
+    const source = this.slip27Account(account.id);
+    try {
+      if (source.identity() !== account.paymentIdentity)
+        throw new Error('Payment account does not match the mnemonic');
+      return await operation(source);
+    } finally {
+      source.destroy();
+    }
+  }
+
+  private slip27Account(accountIndex: number) {
+    const network = this.getVault().activeNetwork;
+    if (network.chainId === 31337) regtestPaymentNetwork(network);
+    else paymentP2MRNetwork(network);
+    const mnemonic = this.getDecryptedMnemonic();
+    if (!this.isSeedValid(mnemonic))
+      throw new Error('Valid wallet phrase required');
+    return Slip27PaymentAccount.fromMnemonic(
+      mnemonic,
+      network.slip44,
+      accountIndex
+    );
+  }
+
   private paymentBackup(account: IKeyringAccountState): string {
     return this.withSecureData((password) => {
       const backup = CryptoJS.AES.decrypt(account.xprv, password).toString(
@@ -2771,29 +2823,59 @@ export class KeyringCore<
     range: PaymentWindowRequest & {
       accountIndex?: number;
       suite?: 'regtest-shrincs' | 'slh';
+      paymentKeyDerivation?: PaymentKeyDerivation;
     }
   ) {
     const vault = this.getVault();
     const guard = this.capturePsbtSigningContext();
-    const backup =
-      range.accountIndex === undefined
-        ? this.paymentBackup(
-            vault.accounts[vault.activeAccount.type][vault.activeAccount.id]
-          )
-        : (
-            await this.generatePaymentBackup(
-              range.suite ?? 'regtest-shrincs',
-              range.accountIndex
-            )
-          ).backup;
-    guard();
-    return derivePaymentWindow(
-      backup,
-      vault.activeNetwork,
-      range,
-      this.shrincsPorts,
-      guard
+    const scheme = paymentKeyDerivation(
+      range.paymentKeyDerivation,
+      'slip27-shrincs-v1'
     );
+    const derive = (source: PaymentSource) =>
+      derivePaymentWindow(
+        source,
+        vault.activeNetwork,
+        range,
+        this.shrincsPorts,
+        guard
+      );
+    if (range.accountIndex === undefined) {
+      const selected =
+        vault.accounts[vault.activeAccount.type][vault.activeAccount.id];
+      if (
+        range.paymentKeyDerivation !== undefined &&
+        scheme !==
+          paymentKeyDerivation(
+            selected.paymentKeyDerivation,
+            'pali-development-v1'
+          )
+      )
+        throw new Error(
+          'Payment derivation does not match the selected account'
+        );
+      return this.withPaymentSource(selected, derive);
+    }
+    if (
+      range.suite === 'slh' &&
+      range.paymentKeyDerivation === 'slip27-shrincs-v1'
+    )
+      throw new Error('SHRINCS derivation requires the SHRINCS payment suite');
+    if (range.suite === 'slh' || scheme === 'pali-development-v1')
+      return derive(
+        (
+          await this.generatePaymentBackup(
+            range.suite ?? 'regtest-shrincs',
+            range.accountIndex
+          )
+        ).backup
+      );
+    const source = this.slip27Account(range.accountIndex);
+    try {
+      return await derive(source);
+    } finally {
+      source.destroy();
+    }
   }
 
   public async discoverP2MRPaymentAccount(
@@ -2807,18 +2889,22 @@ export class KeyringCore<
     return this.discoverPaymentAccount(read, issued);
   }
 
-  public async extendP2MRPaymentWatchPages(range: PaymentWindowRequest): Promise<IKeyringAccountState> {
+  public async extendP2MRPaymentWatchPages(
+    range: PaymentWindowRequest
+  ): Promise<IKeyringAccountState> {
     const vault = this.getVault();
     const account =
       vault.accounts[vault.activeAccount.type][vault.activeAccount.id];
     if (account.paymentProfile !== 'p2mr-hd-v1')
       throw new Error('Select an active HD payment account');
-    const page = await derivePaymentWindow(
-      this.paymentBackup(account),
-      vault.activeNetwork,
-      range,
-      this.shrincsPorts,
-      this.capturePsbtSigningContext()
+    const page = await this.withPaymentSource(account, (source) =>
+      derivePaymentWindow(
+        source,
+        vault.activeNetwork,
+        range,
+        this.shrincsPorts,
+        this.capturePsbtSigningContext()
+      )
     );
     const pages = new Set(account.paymentWatchPages ?? []);
     if (page.descriptor !== account.xpub) pages.add(page.descriptor);
@@ -2852,12 +2938,8 @@ export class KeyringCore<
         new Error('Derive and persist the next payment watch page'),
         { code: 'PAYMENTS_WATCH_PAGE_REQUIRED', range }
       );
-    return derivePaymentWindow(
-      this.paymentBackup(account),
-      network,
-      range,
-      this.shrincsPorts,
-      current
+    return this.withPaymentSource(account, (source) =>
+      derivePaymentWindow(source, network, range, this.shrincsPorts, current)
     );
   }
 
@@ -2965,6 +3047,28 @@ export class KeyringCore<
       )
         throw new Error('Payment account creation context changed');
     };
+    // Portable leaf backups grant no authority over other SLIP-0027 children.
+    if (suite === 'regtest-shrincs' && fixedIndex === undefined) {
+      for (let index = 0; index <= paymentAccounts.length; index++) {
+        if (used.has(index)) continue;
+        const source = this.slip27Account(index);
+        try {
+          const backup = source.childBackup(0, 0);
+          const { address, publicKey } = await regtestShrincsDescriptor(
+            backup,
+            network,
+            this.shrincsPorts,
+            assertCurrent
+          );
+          assertCurrent();
+          if (!this.accountAddressExists(vault.accounts, address))
+            return { backup, publicKey, paymentDerivationIndex: index };
+        } finally {
+          source.destroy();
+        }
+      }
+      throw new Error('Payment account index unavailable');
+    }
     const root = CryptoJS.PBKDF2(mnemonic, 'mnemonic', {
       hasher: CryptoJS.algo.SHA512,
       iterations: 2048,
@@ -3598,22 +3702,23 @@ export class KeyringCore<
     if (selected.paymentProfile === 'shrincs-pending')
       throw new Error('SHRINCS payments are pending network activation');
     if (selected.paymentProfile === 'p2mr-hd-v1') {
-      const backup = this.paymentBackup(selected);
       signerForUse = {
         sign: (psbt: Psbt) =>
-          signPaymentWindowPsbt(
-            psbt,
-            backup,
-            selected.xpub,
-            vault.activeNetwork,
-            this.shrincsPorts,
-            assertCurrent,
-            this.signP2MRPayment,
-            accountType === KeyringAccountType.Imported &&
-              selected.paymentDerivationIndex === undefined
-              ? accountId
-              : undefined,
-            selected.paymentWatchPages
+          this.withPaymentSource(selected, (source) =>
+            signPaymentWindowPsbt(
+              psbt,
+              source,
+              selected.xpub,
+              vault.activeNetwork,
+              this.shrincsPorts,
+              assertCurrent,
+              this.signP2MRPayment,
+              accountType === KeyringAccountType.Imported &&
+                selected.paymentDerivationIndex === undefined
+                ? accountId
+                : undefined,
+              selected.paymentWatchPages
+            )
           ),
       };
     } else if (accountType === KeyringAccountType.HDAccount) {
@@ -4230,7 +4335,7 @@ export class KeyringCore<
     );
   }
 
-  private paymentIdentity(genesis: string, accountId: number): string {
+  private legacyPaymentIdentity(genesis: string, accountId: number): string {
     const mnemonic = this.getDecryptedMnemonic().normalize('NFKD');
     if (!this.isSeedValid(mnemonic))
       throw new Error('Valid wallet phrase required');
@@ -4251,7 +4356,13 @@ export class KeyringCore<
     }
   }
 
-  public async deriveSyscoinHDAccount(accountId: number, label?: string) {
+  public async deriveSyscoinHDAccount(
+    accountId: number,
+    label?: string,
+    options?: {
+      paymentKeyDerivation: PaymentKeyDerivation;
+    }
+  ) {
     validatePaymentRange(accountId, 1);
     if (this.getVault().activeNetwork.kind !== INetworkType.Syscoin)
       throw new Error('Select a UTXO network');
@@ -4263,27 +4374,35 @@ export class KeyringCore<
       network.chainId === 31337
         ? regtestPaymentNetwork(network).genesisHash
         : paymentP2MRNetwork(network).genesisHash;
-    const account = {
-      paymentIdentity: this.paymentIdentity(genesis, accountId),
-      id: accountId,
-      label: label || this.generateNetworkAwareLabel(accountId, network),
-      isTrezorWallet: false,
-      isLedgerWallet: false,
-      isImported: false,
-      balances: { syscoin: 0, ethereum: 0 },
-      paymentDerivationIndex: accountId,
-    };
-    if (network.chainId !== 31337) {
-      paymentP2MRNetwork(network);
-      return {
-        ...account,
-        paymentProfile: 'shrincs-pending' as const,
-        address: '',
-        xpub: '',
-        xprv: '',
-      };
-    }
+    const standard =
+      paymentKeyDerivation(
+        options?.paymentKeyDerivation,
+        'slip27-shrincs-v1'
+      ) === 'slip27-shrincs-v1';
+    const source = standard ? this.slip27Account(accountId) : undefined;
     try {
+      const account = {
+        ...(source && { paymentKeyDerivation: 'slip27-shrincs-v1' as const }),
+        paymentIdentity: source
+          ? source.identity()
+          : this.legacyPaymentIdentity(genesis, accountId),
+        id: accountId,
+        label: label || this.generateNetworkAwareLabel(accountId, network),
+        isTrezorWallet: false,
+        isLedgerWallet: false,
+        isImported: false,
+        balances: { syscoin: 0, ethereum: 0 },
+        paymentDerivationIndex: accountId,
+      };
+      if (network.chainId !== 31337) {
+        return {
+          ...account,
+          paymentProfile: 'shrincs-pending' as const,
+          address: '',
+          xpub: '',
+          xprv: '',
+        };
+      }
       const guard = this.capturePsbtSigningContext();
       let active = false;
       try {
@@ -4292,10 +4411,9 @@ export class KeyringCore<
       } catch {
         guard();
       }
-      const { backup } = await this.generatePaymentBackup(
-        'regtest-shrincs',
-        accountId
-      );
+      const backup =
+        source ??
+        (await this.generatePaymentBackup('regtest-shrincs', accountId)).backup;
       const window = await derivePaymentWindow(
         backup,
         network,
@@ -4312,16 +4430,15 @@ export class KeyringCore<
         paymentSuite: 'regtest-shrincs' as const,
         address: active ? window.receive[0]!.address : '',
         xpub: window.descriptor,
-        xprv: this.withSecureData((password) =>
-          CryptoJS.AES.encrypt(backup, password).toString()
-        ),
+        xprv:
+          typeof backup !== 'string'
+            ? ''
+            : this.withSecureData((password) =>
+                CryptoJS.AES.encrypt(backup, password).toString()
+              ),
       };
-    } catch (error) {
-      console.log('ERROR createUTXOAccountAtIndex', {
-        error,
-      });
-      this.validateAndHandleErrorByMessage(error.message);
-      throw error;
+    } finally {
+      source?.destroy();
     }
   }
 
@@ -4375,11 +4492,13 @@ export class KeyringCore<
       guard
     );
     const window = parsePaymentWindow(account.xpub, genesisHash, hrp);
-    const root = await regtestShrincsDescriptor(
-      this.paymentBackup(account),
-      vault.activeNetwork,
-      this.shrincsPorts,
-      guard
+    const root = await this.withPaymentSource(account, (source) =>
+      regtestShrincsDescriptor(
+        typeof source === 'string' ? source : source.childBackup(0, 0),
+        vault.activeNetwork,
+        this.shrincsPorts,
+        guard
+      )
     );
     if (
       window.receive[0]!.index !== 0 ||
