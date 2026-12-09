@@ -20,6 +20,28 @@ import type { SentryAuthorityKey, SentryShrincsOwnerCrypto } from './management-
 export type SentryP2MRRole = 'collateral' | 'owner' | 'voting' | 'payment';
 export const SENTRY_SLH_P2MR_LEAF_VERSION = 0xc2;
 export const SENTRY_SHRINCS_OWNER_SUITE = 0xc6;
+export const SHRINCS_PAYMENT_LEAF_VERSION = 0xc4;
+export const SHRINCS_PAYMENT_RELEASE_SUITE = 'shrincs-sha256-v1' as const;
+const shrincsReleaseNetworks = {
+  57: {
+    chain: 'main',
+    genesisHash: '0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab',
+    hrp: 'sys',
+  },
+  5700: {
+    chain: 'test',
+    genesisHash: '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222',
+    hrp: 'tsys',
+  },
+} as const;
+
+type ShrincsReleaseProfile = Readonly<{
+  chainId: 57 | 5700;
+  genesisHash: string;
+  hrp: 'sys' | 'tsys';
+  nextBlockHeight: number;
+}>;
+
 export const SENTRY_SHRINCS_OWNER_CONTEXT = 'SYS_SENTRY_SHRINCS_OWNER_V1';
 export const SYSCOIN_REGTEST_GENESIS = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
 export const PQ_FUNDING_LEAF_OFFSET = 2 + 4 + 32 + 32 + 4;
@@ -137,22 +159,72 @@ export function decodeRegtestShrincsBackup(backup: string): Uint8Array {
   }
 }
 
-/** Opening for the opted-in Core regtest payment leaf. Genesis uses RPC order. */
-export function regtestShrincsPaymentOpening(genesisHash: string, publicKey: string) {
+function openShrincsPayment(genesisHash: string, publicKey: string) {
   const genesis = hashBytes(genesisHash, 'genesis hash');
-  if (genesisHash.toLowerCase() !== '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194')
-    fail('INVALID_NETWORK', 'SHRINCS payment openings require the Syscoin regtest genesis');
   const key = fromHex(publicKey, 'SHRINCS public key', 48);
   if (!nonzero(key)) fail('INVALID_KEY', 'SHRINCS public key cannot be zero');
+  // Existing test vectors bind these literal bytes. Promote the schedule,
+  // not the hash domain or the witness encoding.
   const commitment = taggedHash('Syscoin/P2MR/SHRINCS/PaymentKey/dev', genesis, key);
   const script = concat(Uint8Array.of(0x53), vector(genesis), vector(commitment), Uint8Array.of(0xac));
-  const leaf = taggedHash('TapLeaf', Uint8Array.of(0xc4), vector(script));
+  const leaf = taggedHash('TapLeaf', Uint8Array.of(SHRINCS_PAYMENT_LEAF_VERSION), vector(script));
   return {
     scriptPubKey: '5220' + rootWithSibling(leaf),
     leafScript: hex(script),
     leafHash: hex(leaf),
-    controlBlock: hex(concat(Uint8Array.of(0xc5), sibling)),
+    controlBlock: hex(concat(Uint8Array.of(SHRINCS_PAYMENT_LEAF_VERSION | 1), sibling)),
   };
+}
+
+/** Opening for the opted-in Core regtest payment leaf. Genesis uses RPC order. */
+export function regtestShrincsPaymentOpening(genesisHash: string, publicKey: string) {
+  if (genesisHash.toLowerCase() !== SYSCOIN_REGTEST_GENESIS)
+    fail('INVALID_NETWORK', 'SHRINCS payment openings require the Syscoin regtest genesis');
+  return openShrincsPayment(genesisHash, publicKey);
+}
+
+/**
+ * Parse a fresh snapshot from a wallet-owned Core RPC or its verified Blockbook backend.
+ * A generic P2MR or prototype activation boolean cannot select the public payment suite.
+ * No chain, height, or suite from a dapp or signing request is trusted by this API.
+ */
+export function readShrincsPaymentReleaseProfile(
+  chainId: number,
+  status: unknown
+): ShrincsReleaseProfile | undefined {
+  if (chainId !== 57 && chainId !== 5700) return undefined;
+  if (!status || typeof status !== 'object' || Array.isArray(status)) return undefined;
+  const network = shrincsReleaseNetworks[chainId];
+  const snapshot = status as { chain?: unknown; blocks?: unknown; p2mr?: unknown; error?: unknown };
+  const { chain, blocks, p2mr } = snapshot;
+  if (snapshot.error || chain !== network.chain ||
+      typeof blocks !== 'number' || !Number.isSafeInteger(blocks) ||
+      blocks < 0 || blocks >= 0x7fffffff ||
+      !p2mr || typeof p2mr !== 'object' || Array.isArray(p2mr))
+    return undefined;
+  const rules = p2mr as Record<string, unknown>;
+  if (rules.genesisHash !== network.genesisHash ||
+      rules.nextBlockHeight !== blocks + 1 ||
+      rules.preparationActive !== true ||
+      rules.shrincsPaymentActive !== true ||
+      rules.paymentSignatureSuite !== SHRINCS_PAYMENT_RELEASE_SUITE)
+    return undefined;
+  return Object.freeze({
+    chainId, genesisHash: network.genesisHash, hrp: network.hrp,
+    nextBlockHeight: blocks + 1,
+  });
+}
+
+/** Derive only a published release payment opening, not collateral or Bridge authorization. */
+export function shrincsReleasePaymentOpening(chainId: number, trustedStatus: unknown, publicKey: string) {
+  const profile = readShrincsPaymentReleaseProfile(chainId, trustedStatus);
+  if (!profile) fail('INVALID_NETWORK', 'Release SHRINCS payment rules are not active for this network');
+  const opening = openShrincsPayment(profile.genesisHash, publicKey);
+  return Object.freeze({
+    ...opening,
+    address: sentryP2MRAddress(opening.scriptPubKey.slice(4), profile.hrp),
+    profile,
+  });
 }
 
 export function paymentP2MRLeafHash(genesisHash: string, publicKey: string): string {
