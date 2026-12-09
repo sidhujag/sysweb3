@@ -523,6 +523,34 @@ export function checkShrincsBoundCollateralOpening(
   }
 }
 
+/**
+ * Check the four-item candidate cold witness encoding from Core #644.
+ * The caller must supply wallet/Core-authenticated chain, exact prevout script,
+ * and bootstrap owner root, not extract authority values from the witness.
+ *
+ * This does NOT verify the signature, SIGHASH_DEFAULT (including prevout
+ * amount and outpoint), activation, or live registration. A correctly shaped
+ * but invalid signature may return true. Never use this as a signing gate on
+ * its own or fall back to the retired 0xc2 decoder on false.
+ */
+export function checkShrincsBoundCollateralWitnessEncoding(
+  trustedGenesisHash: string,
+  trustedPrevoutScriptPubKey: string,
+  trustedBootstrapOwnerRoot: string,
+  witness: unknown
+): boolean {
+  if (!Array.isArray(witness) || witness.length !== 4) return false;
+  const [signature, publicKey, leafScript, controlBlock] = witness;
+  if (typeof signature !== 'string' || signature.length !== 5777 * 2 ||
+      !/^ff[0-9a-f]{11552}$/i.test(signature) ||
+      typeof publicKey !== 'string' || typeof leafScript !== 'string' ||
+      typeof controlBlock !== 'string') return false;
+  return checkShrincsBoundCollateralOpening(
+    trustedGenesisHash, trustedPrevoutScriptPubKey, trustedBootstrapOwnerRoot,
+    leafScript, controlBlock, publicKey
+  );
+}
+
 export function sentryCollateralRootFromCommitment(
   genesisHash: string,
   commitmentHex: string
