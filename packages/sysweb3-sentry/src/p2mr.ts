@@ -15,6 +15,7 @@ import {
   uint,
   vector,
 } from './bytes.js';
+import { verifySentrySlhSignature } from './slh-verification.js';
 import type { SentryAuthorityKey, SentryShrincsOwnerCrypto } from './management-types.js';
 
 export type SentryP2MRRole = 'collateral' | 'owner' | 'voting' | 'payment';
@@ -42,8 +43,7 @@ export async function verifyP2MRLeafSignature(
   context: Uint8Array
 ): Promise<boolean> {
   if (leafVersion !== SENTRY_SLH_P2MR_LEAF_VERSION) return false;
-  const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
-  return slh_dsa_shake_128s.verify(signature, digest, publicKey, { context });
+  return verifySentrySlhSignature(signature, digest, publicKey, context);
 }
 
 const rolePolicy = {

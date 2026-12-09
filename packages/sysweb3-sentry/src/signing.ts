@@ -11,6 +11,7 @@ import {
   reviewSentryOperation,
   validateSentryOperationRequest,
 } from './review.js';
+import { verifySentrySlhSignature } from './slh-verification.js';
 
 import type {
   SentryImportedKey,
@@ -240,12 +241,12 @@ export async function verifySentryOperation(
         publicKey
       );
     }
-    const { slh_dsa_shake_128s } = await import(
-      '@noble/post-quantum/slh-dsa.js'
+    return verifySentrySlhSignature(
+      payload.signature,
+      digest,
+      publicKey,
+      new TextEncoder().encode(PQ_SERVICE_DOMAIN)
     );
-    return slh_dsa_shake_128s.verify(payload.signature, digest, publicKey, {
-      context: new TextEncoder().encode(PQ_SERVICE_DOMAIN),
-    });
   } catch {
     return false;
   }
