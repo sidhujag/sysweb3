@@ -13,6 +13,8 @@ import {
   paymentP2MRRoot,
   signP2MRPaymentDigest,
   sentryP2MRAddress,
+  verifyP2MRLeafSignature,
+  SENTRY_SLH_P2MR_LEAF_VERSION,
 } from '../dist/p2mr.js';
 
 const hex = (bytes) => Buffer.from(bytes).toString('hex');
@@ -94,4 +96,20 @@ test('Core payment backup signs only the payment P2MR leaf', async () => {
     /does not match/
   );
   key.secretKey.fill(0);
+});
+
+test('SLH verifier rejects malformed lengths before Noble verification', async () => {
+  const leaf = SENTRY_SLH_P2MR_LEAF_VERSION;
+  const key = new Uint8Array(32);
+  const digest = new Uint8Array(32);
+  const context = new TextEncoder().encode('SYS_P2MR_SLH128S_SPEND_V1');
+  for (const length of [0, 7855, 7857]) {
+    const signature = new Uint8Array(length);
+    assert.throws(() => slh_dsa_shake_128s.verify(signature, digest, key, { context }));
+    assert.equal(await verifyP2MRLeafSignature(leaf, key, digest, signature, context), false);
+  }
+  const signature = new Uint8Array(7856);
+  assert.equal(await verifyP2MRLeafSignature(leaf, key.subarray(1), digest, signature, context), false);
+  assert.equal(await verifyP2MRLeafSignature(leaf, key, digest, signature, context), false);
+  assert.equal(await verifyP2MRLeafSignature(0xff, key, digest, signature, context), false);
 });
