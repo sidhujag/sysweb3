@@ -231,6 +231,7 @@ export type SyscoinUtxoReadContext = Readonly<{
   allocateUtxoAddress?: SyscoinOwnedReadOptions['allocateUtxoAddress'];
   getP2MRIssuedState?: SyscoinOwnedReadOptions['getP2MRIssuedState'];
   authorizeP2MRWatchPage?: SyscoinOwnedReadOptions['authorizeP2MRWatchPage'];
+  readShrincsPaymentStatus?: SyscoinOwnedReadOptions['readShrincsPaymentStatus'];
 }>;
 
 async function attachRegtestPaymentParents(psbt: Psbt, read: SyscoinUtxoReadContext) {
@@ -321,6 +322,12 @@ export function captureOwnedSyscoinRead(
     typeof options.allocateUtxoAddress !== 'function'
   )
     throw new Error('Invalid owned UTXO address discovery');
+  const readShrincsPaymentStatus = options.readShrincsPaymentStatus;
+  if (
+    readShrincsPaymentStatus !== undefined &&
+    typeof readShrincsPaymentStatus !== 'function'
+  )
+    throw new Error('Invalid owned SHRINCS payment status reader');
   return {
     account,
     accountId: activeAccountId,
@@ -337,6 +344,14 @@ export function captureOwnedSyscoinRead(
       }),
       ...(options.getP2MRIssuedState && {
         getP2MRIssuedState: options.getP2MRIssuedState,
+      }),
+      ...(readShrincsPaymentStatus && {
+        async readShrincsPaymentStatus() {
+          read.assertCurrent();
+          const status = await readShrincsPaymentStatus();
+          read.assertCurrent();
+          return status;
+        },
       }),
       ...(options.allocateUtxoAddress
         ? { allocateUtxoAddress: options.allocateUtxoAddress }
@@ -1156,21 +1171,28 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       if (owned.account.paymentProfile === 'p2mr-hd-v1' && token?.guid)
         throw new Error('SHRINCS payments currently support native SYS only');
       const selectedToken = token ? { ...token } : token;
-      // Only the selected account can establish which opening a v2 address uses.
+      // Only wallet-owned status and addresses can select a smaller witness template.
+      delete finalTxOptions.shrincsPayment;
       delete finalTxOptions.regtestShrincsPaymentAddress;
       delete finalTxOptions.regtestShrincsPaymentAddresses;
-      if (
-        owned.paymentUtxos &&
-        owned.account.paymentSuite === 'regtest-shrincs'
-      )
-        finalTxOptions.regtestShrincsPaymentAddresses = [
-          ...new Set(owned.paymentUtxos.utxos.map((row) => row.address)),
-        ];
-      if (
-        owned.account.paymentSuite === 'regtest-shrincs' &&
-        owned.read.network.chainId === 31337
-      )
-        finalTxOptions.regtestShrincsPaymentAddress = owned.account.address;
+      if (owned.account.paymentSuite === 'regtest-shrincs') {
+        const receiveAddresses = owned.paymentUtxos
+          ? [...new Set(owned.paymentUtxos.utxos.map((row) => row.address))]
+          : [owned.account.address];
+        if (owned.read.readShrincsPaymentStatus) {
+          const status = await owned.read.readShrincsPaymentStatus();
+          // SyscoinJS validates the suite, genesis, chain and next-block boundary.
+          // Do not fall back when the trusted status is missing or invalid.
+          finalTxOptions.shrincsPayment = { status, addresses: receiveAddresses };
+        } else if (owned.read.network.chainId === 31337) {
+          // Compatibility for hosts pinned to the old regtest quote adapter.
+          if (owned.paymentUtxos)
+            finalTxOptions.regtestShrincsPaymentAddresses = receiveAddresses;
+          finalTxOptions.regtestShrincsPaymentAddress = owned.account.address;
+        } else {
+          throw new Error('Wallet-owned SHRINCS status required');
+        }
+      }
       const { assetWhiteList } = finalTxOptions;
       if (assetWhiteList instanceof Map)
         finalTxOptions.assetWhiteList = new Map(assetWhiteList);
