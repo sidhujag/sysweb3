@@ -44,7 +44,6 @@ import {
   SENTRY_SLH_P2MR_LEAF_VERSION,
   SENTRY_SHRINCS_OWNER_SUITE,
   SENTRY_SHRINCS_OWNER_CONTEXT,
-  SYSCOIN_REGTEST_GENESIS,
   shrincsOwnerKeyPaysTo,
   boundCollateralP2MRRoot,
   sentryColdKeyCommitment,
@@ -349,11 +348,9 @@ function reviewManagement(
   const shrincs = 'ownerLeafVersion' in p && p.ownerLeafVersion === SENTRY_SHRINCS_OWNER_SUITE;
   if (requiresShrincsOwner(p)) {
     const profile = context.shrincsOwnerReleaseProfile;
-    const active = request.chain.genesisHash === SYSCOIN_REGTEST_GENESIS
-      ? context.allowShrincsOwner === true
-      : profile?.shrincsOwnerActive === true && profile.genesisHash === request.chain.genesisHash &&
-        profile.hrp === context.network.bech32Hrp;
-    if (!active) fail('UNSUPPORTED_ERA', 'Core has not activated SHRINCS owner authorization');
+    if (profile?.shrincsOwnerActive !== true || profile.genesisHash !== request.chain.genesisHash ||
+        profile.hrp !== context.network.bech32Hrp)
+      fail('UNSUPPORTED_ERA', 'Core has not activated SHRINCS owner authorization');
   }
   if (owner && isEnrolledOwnerPayload(p) &&
       p.ownerLeafVersion !== (owner.leafVersion ?? SENTRY_SLH_P2MR_LEAF_VERSION))

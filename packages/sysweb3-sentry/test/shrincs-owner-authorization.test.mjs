@@ -8,18 +8,14 @@ import { verifyShrincsOwner } from '../dist/shrincs-verifier.js';
 const v = JSON.parse(readFileSync(new URL('./fixtures/shrincs-owner.json', import.meta.url)));
 const bytes = (s) => Uint8Array.from(Buffer.from(s, 'hex'));
 
-test('owner derivation, opening and payment role separation match the SHA-256 reference', async () => {
-  const pair = await deriveSentryOwnerKey(v.master + v.genesis_raw, undefined, {
-    scheme: 'shrincs-sha256',
-    crypto: { async derivePublicKey(seed) {
-      assert.deepEqual(seed, bytes(v.seed));
-      return bytes(v.opening);
-    } },
-  });
-  assert.equal(pair.scheme, 'shrincs-sha256');
-  assert.equal(sentryP2MRRoot(SYSCOIN_REGTEST_GENESIS, 'owner', pair.publicKey, SENTRY_SHRINCS_OWNER_SUITE), v.root);
-  assert.throws(() => sentryP2MRRoot(SYSCOIN_REGTEST_GENESIS, 'payment', pair.publicKey, SENTRY_SHRINCS_OWNER_SUITE));
-  assert.throws(() => sentryP2MRRoot('42'.repeat(32), 'owner', pair.publicKey, SENTRY_SHRINCS_OWNER_SUITE));
+test('a SHRINCS owner requires a supported release network and owner role', async () => {
+  const testnet = '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222';
+  assert.throws(() => sentryP2MRRoot(testnet, 'payment', v.opening, SENTRY_SHRINCS_OWNER_SUITE));
+  for (const genesis of [SYSCOIN_REGTEST_GENESIS, '42'.repeat(32)]) {
+    assert.throws(() => sentryP2MRRoot(genesis, 'owner', v.opening, SENTRY_SHRINCS_OWNER_SUITE), { code: 'INVALID_NETWORK' });
+    const master = v.master + Buffer.from(genesis, 'hex').reverse().toString('hex');
+    await assert.rejects(deriveSentryOwnerKey(master, undefined, { scheme: 'shrincs-sha256', crypto: {} }), { code: 'INVALID_NETWORK' });
+  }
 });
 
 test('public verifier accepts the independently generated short and stateless owner signatures', async () => {
@@ -38,7 +34,8 @@ test('public verifier accepts the independently generated short and stateless ow
 });
 
 test('initial, bootstrap and successor owner keys use the Core master network and derivation path', async () => {
-  const anchor = Buffer.alloc(32, 0x35), nonce = Buffer.alloc(32, 0x72);
+  const anchor = Buffer.from(Array.from({ length: 32 }, (_, i) => i));
+  const nonce = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 64));
   for (const genesis of [
     '0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab',
     '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222',
@@ -48,7 +45,7 @@ test('initial, bootstrap and successor owner keys use the Core master network an
       const path = version ? { proTxHash: anchor.toString('hex'), keyVersion: version, nonce: nonce.toString('hex') } : undefined;
       const mac = createHmac('sha512', Buffer.from(v.master, 'hex'))
         .update('SYS_OWNER_WALLET_' + role + '_SHRINCS_V1').update(rawGenesis);
-      if (version) mac.update(anchor).update(Buffer.of(version, 0, 0, 0)).update(nonce);
+      if (version) mac.update(Buffer.from(anchor).reverse()).update(Buffer.of(version, 0, 0, 0)).update(Buffer.from(nonce).reverse());
       const seed = mac.digest().subarray(0, 48);
       const crypto = { async derivePublicKey(actual) {
         assert.deepEqual(Buffer.from(actual), seed);

@@ -48,8 +48,7 @@ export const SENTRY_SHRINCS_OWNER_CONTEXT = 'SYS_SENTRY_SHRINCS_OWNER_V1';
 export const SYSCOIN_REGTEST_GENESIS = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
 export function checkShrincsOwnerGenesis(genesisHash: string): void {
   const genesis = genesisHash.toLowerCase();
-  if (genesis !== SYSCOIN_REGTEST_GENESIS &&
-      genesis !== shrincsReleaseNetworks[57].genesisHash &&
+  if (genesis !== shrincsReleaseNetworks[57].genesisHash &&
       genesis !== shrincsReleaseNetworks[5700].genesisHash)
     fail('INVALID_NETWORK', 'Unknown Syscoin SHRINCS owner network');
 }

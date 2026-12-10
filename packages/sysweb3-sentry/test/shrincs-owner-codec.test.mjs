@@ -26,7 +26,7 @@ import { hex } from '../dist/bytes.js';
 import { PAYOUT, PRO_TX, PQ_OWNER, previousTransaction } from './fixture.mjs';
 
 const genesisHash =
-  '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
+  '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222';
 const base = {
   chain: { genesisHash, era: 'pq-v4' },
   inputs: [{ txid: '33'.repeat(32), vout: 1 }],
@@ -153,7 +153,7 @@ test('bound SHRINCS mode 3 and internally funded mode 4 encode different owner a
     () =>
       buildSentryRegistration({
         ...registration,
-        chain: { ...base.chain, genesisHash: '11'.repeat(32) },
+        chain: { ...base.chain, genesisHash: '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194' },
         boundCollateral: external,
       }),
     { code: 'INVALID_NETWORK' }
@@ -224,22 +224,26 @@ test('incumbent widths, successor selection and operator authorization round-tri
 
 test('binding a SHA-256 owner successor requires the wallet to select its suite', () => {
   const owner = JSON.parse(readFileSync(new URL('./fixtures/shrincs-owner.json', import.meta.url)));
+  const ownerRoot = sentryP2MRRoot(genesisHash, 'owner', owner.opening, 0xc6);
   const cold = sentryColdKeyCommitment(genesisHash, 'a8'.repeat(32));
-  const collateral = previousTransaction('5220' + boundCollateralP2MRRoot(genesisHash, cold, owner.root));
+  const collateral = previousTransaction('5220' + boundCollateralP2MRRoot(genesisHash, cold, ownerRoot));
   const funds = previousTransaction();
   const draft = buildSentryRegistration({
     ...registration,
     inputs: [{ txid: decodeSentryTransaction(funds).txid, vout: 0 }],
     outputs: [{ scriptHex: PAYOUT, valueSatoshis: '998000' }],
     collateralOutpoint: { txid: decodeSentryTransaction(collateral).txid, vout: 0 },
-    boundCollateral: { coldKeyCommitment: cold, bootstrapOwnerRoot: owner.root },
+    boundCollateral: { coldKeyCommitment: cold, bootstrapOwnerRoot: ownerRoot },
   });
   const ctx = {
     chain: base.chain,
-    network: { bech32Hrp: 'bcrt', pubKeyHash: 111, scriptHash: 196 },
+    network: { bech32Hrp: 'tsys', pubKeyHash: 111, scriptHash: 196 },
     previousTransactions: [funds],
     allowOwnerPreparation: true,
-    allowShrincsOwner: true,
+    shrincsOwnerReleaseProfile: readShrincsOwnerReleaseProfile(5700, {
+      chain: 'test', blocks: 10, p2mr: { genesisHash, preparationActive: true, nextBlockHeight: 11,
+        shrincsPaymentActive: true, shrincsOwnerActive: true, paymentSignatureSuite: 'shrincs-sha256-v1' },
+    }),
     maxFeeSatoshis: '10000',
     registration: { collateralVout: 0, collateralTransactionHex: collateral, requiredCollateralSatoshis: '1000000' },
   };
@@ -283,7 +287,7 @@ for (const [id, chain, hrp, genesis] of publicNetworks) {
     const context = { chain: input.chain, network: { bech32Hrp: hrp, pubKeyHash: id === 57 ? 63 : 65, scriptHash: id === 57 ? 5 : 196 },
       previousTransactions: [funds], allowOwnerPreparation: true, maxFeeSatoshis: '10000',
       registration: { collateralVout: 0, collateralTransactionHex: collateral, requiredCollateralSatoshis: '1000000' } };
-    for (const extra of [{}, { allowShrincsOwner: true }, { shrincsOwnerReleaseProfile: { ...profile, genesisHash } },
+    for (const extra of [{}, { allowShrincsOwner: true }, { shrincsOwnerReleaseProfile: { ...profile, genesisHash: publicNetworks.find(([other]) => other !== id)[3] } },
       { shrincsOwnerReleaseProfile: profile, network: { ...context.network, bech32Hrp: 'other' } }]) {
       assert.throws(() => reviewSentryOwnerDraft(draft, { ...context, ...extra }), { code: 'UNSUPPORTED_ERA' });
     }
