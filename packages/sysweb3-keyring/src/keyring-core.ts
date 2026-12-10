@@ -52,6 +52,7 @@ import {
   signRegtestShrincsPsbt,
   regtestShrincsDescriptor,
   requireShrincsNetwork,
+  requirePublicShrincsPaymentNetwork,
 } from './payment-p2mr';
 import { isHexString } from './ethers-v6';
 import {
@@ -472,6 +473,7 @@ export class KeyringCore<
     this.signP2MRPayment = dependencies.signP2MRPayment;
     this.shrincsPorts = {
       requireRegtestShrincsPayment: dependencies.requireRegtestShrincsPayment,
+      readPublicShrincsPaymentStatus: dependencies.readPublicShrincsPaymentStatus,
       deriveRegtestShrincsPaymentPublicKey: dependencies.deriveRegtestShrincsPaymentPublicKey,
       signRegtestShrincsPayment: dependencies.signRegtestShrincsPayment,
       signFreshRegtestShrincsPayment: dependencies.signFreshRegtestShrincsPayment,
@@ -1867,11 +1869,9 @@ export class KeyringCore<
       read.assertCurrent();
       guard();
     };
-    const { genesisHash, hrp } = await requireShrincsNetwork(
-      read.network,
-      this.shrincsPorts,
-      current
-    );
+    const { genesisHash, hrp } = await (read.network.chainId === 31337
+      ? requireShrincsNetwork(read.network, this.shrincsPorts, current)
+      : requirePublicShrincsPaymentNetwork(read.network, this.shrincsPorts, current));
     const branch = change ? 1 : 0;
     let window = parsePaymentWindow(account.xpub, genesisHash, hrp);
     const missing = new Error('Payment window exhausted');
@@ -2919,7 +2919,9 @@ export class KeyringCore<
     requirePersisted = false
   ) {
     current();
-    const { genesisHash, hrp } = regtestPaymentNetwork(network);
+    const { genesisHash, hrp } = network.chainId === 31337
+      ? regtestPaymentNetwork(network)
+      : paymentP2MRNetwork(network);
     for (const descriptor of [
       account.xpub,
       ...(account.paymentWatchPages ?? []),
@@ -4478,14 +4480,35 @@ export class KeyringCore<
     const vault = this.getVault();
     const account =
       vault.accounts[vault.activeAccount.type][vault.activeAccount.id];
-    if (
-      account.paymentProfile !== 'shrincs-pending' ||
-      !account.xpub.startsWith('p2mrw1:')
-    )
-      throw new Error(
-        'This pending account has no assigned SHRINCS payment profile'
-      );
+    if (account.paymentProfile !== 'shrincs-pending')
+      throw new Error('This account is not pending SHRINCS payments');
     const guard = this.capturePsbtSigningContext();
+    if (vault.activeNetwork.chainId !== 31337) {
+      if (
+        vault.activeAccount.type !== KeyringAccountType.HDAccount ||
+        account.paymentKeyDerivation !== 'slip27-shrincs-v1' ||
+        account.address || account.xpub || account.xprv
+      )
+        throw new Error('Only a pending mnemonic account can activate public SHRINCS');
+      const window = await this.withPaymentSource(account, (source) =>
+        derivePaymentWindow(
+          source,
+          vault.activeNetwork,
+          { receiveStart: 0, changeStart: 0, count: 20 },
+          this.shrincsPorts,
+          guard
+        )
+      );
+      guard();
+      return {
+        ...account,
+        paymentProfile: 'p2mr-hd-v1' as const,
+        address: window.receive[0]!.address,
+        xpub: window.descriptor,
+      };
+    }
+    if (!account.xpub.startsWith('p2mrw1:'))
+      throw new Error('This pending account has no assigned SHRINCS payment profile');
     const { genesisHash, hrp } = await requireShrincsNetwork(
       vault.activeNetwork,
       this.shrincsPorts,

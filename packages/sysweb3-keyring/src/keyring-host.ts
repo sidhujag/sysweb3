@@ -126,6 +126,7 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     captureEvmSubmission,
     signP2MRPayment,
     requireRegtestShrincsPayment,
+    readPublicShrincsPaymentStatus,
     deriveRegtestShrincsPaymentPublicKey,
     signRegtestShrincsPayment,
     signFreshRegtestShrincsPayment,
@@ -144,7 +145,7 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     );
   if (signP2MRPayment !== undefined && typeof signP2MRPayment !== 'function')
     throw new TypeError('Invalid local P2MR payment signer');
-  for (const port of [requireRegtestShrincsPayment, deriveRegtestShrincsPaymentPublicKey, signRegtestShrincsPayment, signFreshRegtestShrincsPayment, verifyRegtestShrincsPayment]) {
+  for (const port of [requireRegtestShrincsPayment, readPublicShrincsPaymentStatus, deriveRegtestShrincsPaymentPublicKey, signRegtestShrincsPayment, signFreshRegtestShrincsPayment, verifyRegtestShrincsPayment]) {
     if (port !== undefined && typeof port !== 'function') throw new TypeError('Invalid SHRINCS wallet capability');
   }
   const dependencies = {
@@ -153,6 +154,7 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     captureEvmSubmission,
     signP2MRPayment,
     requireRegtestShrincsPayment,
+    readPublicShrincsPaymentStatus,
     deriveRegtestShrincsPaymentPublicKey,
     signRegtestShrincsPayment,
     signFreshRegtestShrincsPayment,

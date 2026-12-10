@@ -11,6 +11,8 @@ import {
   decodeP2MRPaymentBackup,
   decodeRegtestShrincsBackup,
   regtestShrincsPaymentOpening,
+  readShrincsPaymentReleaseProfile,
+  shrincsReleasePaymentOpening,
   generateP2MRPaymentBackup,
   p2mrPaymentBackupFromSeed,
   paymentP2MRBackupPublicKey,
@@ -130,6 +132,12 @@ export async function signP2MRPaymentPsbt(
 }
 
 export interface RegtestShrincsPorts {
+  /** Wallet-owned online reader; it must authenticate the selected network
+   * and indexed tip before returning Core's exact next-block rules. */
+  readPublicShrincsPaymentStatus?: (
+    network: INetwork,
+    assertCurrent: () => void
+  ) => Promise<unknown>;
   requireRegtestShrincsPayment?: (network: INetwork, assertCurrent: () => void) => Promise<void>;
   deriveRegtestShrincsPaymentPublicKey?: (seed: string, assertCurrent: () => void) => Promise<string>;
   signRegtestShrincsPayment?: SignP2MRPayment;
@@ -173,6 +181,71 @@ export async function requireShrincsNetwork(
   return registration;
 }
 
+type ShrincsRegistration = Readonly<{
+  genesisHash: string;
+  hrp: string;
+  open(publicKey: string): ReturnType<typeof regtestShrincsPaymentOpening>;
+}>;
+
+function regtestShrincsRegistration(network: INetwork): ShrincsRegistration {
+  const registration = regtestPaymentNetwork(network);
+  return {
+    ...registration,
+    open: (key) => regtestShrincsPaymentOpening(registration.genesisHash, key),
+  };
+}
+
+async function requireShrincsPaymentWindowNetwork(
+  network: INetwork,
+  source: PaymentSource,
+  ports: RegtestShrincsPorts,
+  assertCurrent: () => void
+): Promise<ShrincsRegistration> {
+  assertCurrent();
+  if (network.chainId === 31337) {
+    await requireShrincsNetwork(network, ports, assertCurrent);
+    return regtestShrincsRegistration(network);
+  }
+  if (typeof source === 'string')
+    throw new Error('Public SHRINCS requires a mnemonic payment account');
+  return requirePublicShrincsPaymentNetwork(network, ports, assertCurrent);
+}
+
+/** Public mnemonic payments require a positive, wallet-owned release profile. */
+export async function requirePublicShrincsPaymentNetwork(
+  network: INetwork,
+  ports: RegtestShrincsPorts,
+  assertCurrent: () => void
+): Promise<ShrincsRegistration> {
+  assertCurrent();
+  const chainId = network.chainId;
+  if (!ports.readPublicShrincsPaymentStatus)
+    throw new Error('Public SHRINCS payment release capability is unavailable');
+  const selected = paymentP2MRNetwork(network);
+  const raw = await ports.readPublicShrincsPaymentStatus(network, assertCurrent);
+  assertCurrent();
+  const profile = readShrincsPaymentReleaseProfile(chainId, raw);
+  if (!profile || selected.genesisHash !== profile.genesisHash || selected.hrp !== profile.hrp)
+    throw new Error('SHRINCS payment release capability is unavailable');
+  // Keep a canonical snapshot of the validated fields; don't pass a reference
+  // to another caller's mutable response through async key derivation.
+  const snapshot = Object.freeze({
+    chain: chainId === 57 ? 'main' : 'test',
+    blocks: profile.nextBlockHeight - 1,
+    p2mr: Object.freeze({
+      genesisHash: profile.genesisHash,
+      nextBlockHeight: profile.nextBlockHeight,
+      preparationActive: true,
+      shrincsPaymentActive: true,
+      paymentSignatureSuite: 'shrincs-sha256-v1',
+    }),
+  });
+  return {
+    ...selected,
+    open: (key) => shrincsReleasePaymentOpening(chainId, snapshot, key),
+  };
+}
+
 export async function regtestShrincsDescriptor(
   backup: string,
   network: INetwork,
@@ -180,7 +253,21 @@ export async function regtestShrincsDescriptor(
   assertCurrent: () => void
 ) {
   assertCurrent();
-  const { genesisHash, hrp } = regtestPaymentNetwork(network);
+  return describeShrincsPayment(
+    backup,
+    regtestShrincsRegistration(network),
+    ports,
+    assertCurrent
+  );
+}
+
+async function describeShrincsPayment(
+  backup: string,
+  registration: ShrincsRegistration,
+  ports: RegtestShrincsPorts,
+  assertCurrent: () => void
+) {
+  assertCurrent();
   if (!ports.deriveRegtestShrincsPaymentPublicKey)
     throw new Error('SHRINCS key derivation unavailable');
   const seed = decodeRegtestShrincsBackup(backup);
@@ -192,8 +279,8 @@ export async function regtestShrincsDescriptor(
       assertCurrent
     );
     assertCurrent();
-    const opening = regtestShrincsPaymentOpening(genesisHash, publicKey);
-    const address = sentryP2MRAddress(opening.scriptPubKey.slice(4), hrp);
+    const opening = registration.open(publicKey);
+    const address = sentryP2MRAddress(opening.scriptPubKey.slice(4), registration.hrp);
     return { publicKey, address, opening };
   } finally {
     seed.fill(0);
@@ -210,17 +297,45 @@ export async function signRegtestShrincsPsbt(
   accountId?: number
 ) {
   const snapshot = Buffer.from(psbt.toBuffer());
+  const current = () => {
+    assertCurrent();
+    if (!snapshot.equals(Buffer.from(psbt.toBuffer())))
+      throw new Error('P2MR payment PSBT changed during signing');
+  };
+  await requireShrincsNetwork(network, ports, current);
+  current();
+  return signRegisteredShrincsPsbt(
+    psbt,
+    backup,
+    regtestShrincsRegistration(network),
+    address,
+    ports,
+    current,
+    accountId
+  );
+}
+
+async function signRegisteredShrincsPsbt(
+  psbt: Psbt,
+  backup: string,
+  registration: ShrincsRegistration,
+  address: string,
+  ports: RegtestShrincsPorts,
+  assertCurrent: () => void,
+  accountId?: number
+) {
+  const snapshot = Buffer.from(psbt.toBuffer());
   const guard = () => {
     assertCurrent();
     if (!snapshot.equals(Buffer.from(psbt.toBuffer())))
       throw new Error('P2MR payment PSBT changed during signing');
   };
-  const { genesisHash } = await requireShrincsNetwork(network, ports, guard);
+  const { genesisHash } = registration;
   const {
     publicKey,
     address: derived,
     opening,
-  } = await regtestShrincsDescriptor(backup, network, ports, guard);
+  } = await describeShrincsPayment(backup, registration, ports, guard);
   const sign = ports.signRegtestShrincsPayment;
   const verify = ports.verifyRegtestShrincsPayment;
   if (derived !== address || !sign || !verify)
@@ -408,9 +523,12 @@ export async function derivePaymentWindow(
   validatePaymentRange(range.changeStart, range.count);
   const shrincs =
     typeof backup !== 'string' || backup.startsWith('sysshrincsdev1:');
-  const { genesisHash, hrp } = shrincs
-    ? regtestPaymentNetwork(network)
-    : paymentP2MRNetwork(network);
+  const registration = shrincs
+    ? network.chainId === 31337
+      ? regtestShrincsRegistration(network)
+      : await requireShrincsPaymentWindowNetwork(network, backup, ports, guard)
+    : undefined;
+  const { genesisHash, hrp } = registration ?? paymentP2MRNetwork(network);
   const branches: string[] = [];
   for (const branch of [0, 1] as const) {
     const roots: string[] = [];
@@ -423,9 +541,9 @@ export async function derivePaymentWindow(
         branch,
         start + offset
       );
-      const root = shrincs
+      const root = registration
         ? (
-            await regtestShrincsDescriptor(child, network, ports, guard)
+            await describeShrincsPayment(child, registration, ports, guard)
           ).opening.scriptPubKey.slice(4)
         : paymentP2MRRoot(genesisHash, paymentP2MRBackupPublicKey(child));
       guard();
@@ -459,9 +577,19 @@ export async function signPaymentWindowPsbt(
 ) {
   const shrincs =
     typeof backup !== 'string' || backup.startsWith('sysshrincsdev1:');
-  const { genesisHash, hrp } = shrincs
-    ? await requireShrincsNetwork(network, ports, guard)
-    : paymentP2MRNetwork(network);
+  // Finalize on a copy so a rejected later input cannot publish partial signatures.
+  const snapshot = Buffer.from(psbt.toBuffer());
+  const working = psbt.clone();
+  const current = () => {
+    guard();
+    if (!snapshot.equals(Buffer.from(psbt.toBuffer())))
+      throw new Error('Payment PSBT changed');
+  };
+  const registration = shrincs
+    ? await requireShrincsPaymentWindowNetwork(network, backup, ports, current)
+    : undefined;
+  current();
+  const { genesisHash, hrp } = registration ?? paymentP2MRNetwork(network);
   const windows = [...new Set([descriptor, ...watchPages])].map((page) =>
     parsePaymentWindow(page, genesisHash, hrp)
   );
@@ -472,14 +600,6 @@ export async function signPaymentWindowPsbt(
         [1, page.change],
       ] as [0 | 1, PaymentWindow['receive']][]
   );
-  // Finalize on a copy so a rejected later input cannot publish partial signatures.
-  const snapshot = Buffer.from(psbt.toBuffer());
-  const working = psbt.clone();
-  const current = () => {
-    guard();
-    if (!snapshot.equals(Buffer.from(psbt.toBuffer())))
-      throw new Error('Payment PSBT changed');
-  };
   const tx = Transaction.fromBuffer(
     Buffer.from(working.data.globalMap.unsignedTx.toBuffer())
   );
@@ -540,15 +660,15 @@ export async function signPaymentWindowPsbt(
         branch,
         child.index
       );
-      if (shrincs)
-        await signRegtestShrincsPsbt(
+      if (registration)
+        await signRegisteredShrincsPsbt(
           working,
           secret,
-          network,
+          registration,
           child.address,
           ports,
           current,
-          typeof backup === 'string' && branch === 0 && child.index === 0
+          network.chainId === 31337 && typeof backup === 'string' && branch === 0 && child.index === 0
             ? freshParentAccountId
             : undefined
         );
