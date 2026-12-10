@@ -70,6 +70,7 @@ jobs:
           # forceExit preserves the test result; it does not skip assertions.
           NODE_ENV=test node ../../node_modules/jest/bin/jest.js --config jest.config.js --runInBand --silent --forceExit \
             test/payment-p2mr.spec.ts \
+            test/public-shrincs-payment.spec.ts \
             test/payment-hd-account.spec.ts \
             test/payment-slip27.spec.ts \
             test/unit/storage-core.spec.ts \
@@ -122,7 +123,10 @@ jobs:
             test/unit/utils/watch-descriptor.spec.ts
 
       - name: Pack reviewed SDKs for downstream PR checks
-        if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/p2mr-payment-keyring'
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          (github.head_ref == 'codex/p2mr-payment-keyring' ||
+           github.head_ref == 'codex/v1-public-shrincs-mnemonic-payments')
         working-directory: packages/sysweb3-keyring
         env:
           REVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -131,7 +135,10 @@ jobs:
           node ../../scripts/package/copy.js
           npm pack ./dist --pack-destination "$RUNNER_TEMP"
       - name: Make the source-test packages available to Pali
-        if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/p2mr-payment-keyring'
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          (github.head_ref == 'codex/p2mr-payment-keyring' ||
+           github.head_ref == 'codex/v1-public-shrincs-mnemonic-payments')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: reviewed-sdk-${{ github.event.pull_request.head.sha }}

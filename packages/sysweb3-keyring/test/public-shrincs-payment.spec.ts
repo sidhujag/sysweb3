@@ -1,3 +1,5 @@
+jest.unmock('syscoinjs-lib');
+
 import { INetworkType } from '@sidhujag/sysweb3-network';
 import { SHRINCS_WORKER_BASE64 } from '@sidhujag/sysweb3-sentry/shrincs-worker-bytes';
 import { Psbt, Transaction } from 'bitcoinjs-lib';
