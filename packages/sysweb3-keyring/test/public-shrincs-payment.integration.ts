@@ -8,6 +8,7 @@ import {
   derivePaymentWindow,
   paymentP2MRNetwork,
   signPaymentWindowPsbt,
+  verifySavedShrincsWindow,
 } from '../src/payment-p2mr';
 import { Slip27PaymentAccount } from '../src/payment-slip27';
 import { readPaymentSuccessor } from '../src/payment-successor';
@@ -116,6 +117,55 @@ test.each([
         ports,
         current
       );
+      const offline = {
+        deriveRegtestShrincsPaymentPublicKey:
+          ports.deriveRegtestShrincsPaymentPublicKey,
+      };
+      expect(
+        await verifySavedShrincsWindow(
+          source,
+          network,
+          page.descriptor,
+          offline,
+          current
+        )
+      ).toBe(true);
+      expect(
+        await verifySavedShrincsWindow(
+          source,
+          network,
+          page.descriptor.replace(page.change[0]!.root, 'ab'.repeat(32)),
+          offline,
+          current
+        )
+      ).toBe(false);
+      expect(
+        await verifySavedShrincsWindow(
+          source,
+          network,
+          page.descriptor.replace(page.receive[0]!.root, 'cd'.repeat(32)),
+          offline,
+          current
+        )
+      ).toBe(false);
+      expect(
+        await verifySavedShrincsWindow(
+          source,
+          network,
+          'invalid',
+          offline,
+          current
+        )
+      ).toBe(false);
+      await expect(
+        verifySavedShrincsWindow(
+          source,
+          { ...network, chainId: 31337 },
+          page.descriptor,
+          offline,
+          current
+        )
+      ).rejects.toThrow('supported Syscoin');
       expect(page.receive[0]!.address).toMatch(
         new RegExp('^' + currency + '1z')
       );

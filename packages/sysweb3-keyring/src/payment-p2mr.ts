@@ -7,6 +7,7 @@ import {
   regtestShrincsPaymentOpening,
   readShrincsPaymentReleaseProfile,
   shrincsReleasePaymentOpening,
+  shrincsOwnerKeyPaysTo,
   generateP2MRPaymentBackup,
   p2mrPaymentBackupFromSeed,
   paymentP2MRBackupPublicKey,
@@ -347,6 +348,20 @@ async function describeShrincsPayment(
   ports: RegtestShrincsPorts,
   assertCurrent: () => void
 ) {
+  const publicKey = await deriveShrincsPublicKey(backup, ports, assertCurrent);
+  const opening = registration.open(publicKey);
+  const address = sentryP2MRAddress(
+    opening.scriptPubKey.slice(4),
+    registration.hrp
+  );
+  return { publicKey, address, opening };
+}
+
+async function deriveShrincsPublicKey(
+  backup: string,
+  ports: Pick<RegtestShrincsPorts, 'deriveRegtestShrincsPaymentPublicKey'>,
+  assertCurrent: () => void
+) {
   assertCurrent();
   if (!ports.deriveRegtestShrincsPaymentPublicKey)
     throw new Error('SHRINCS key derivation unavailable');
@@ -359,15 +374,44 @@ async function describeShrincsPayment(
       assertCurrent
     );
     assertCurrent();
-    const opening = registration.open(publicKey);
-    const address = sentryP2MRAddress(
-      opening.scriptPubKey.slice(4),
-      registration.hrp
-    );
-    return { publicKey, address, opening };
+    return publicKey;
   } finally {
     seed.fill(0);
   }
+}
+
+/** Compare each saved payment output against the phrase, without issuing addresses or reading activation. */
+export async function verifySavedShrincsWindow(
+  source: Exclude<PaymentSource, string>,
+  network: INetwork,
+  descriptor: string,
+  ports: Pick<RegtestShrincsPorts, 'deriveRegtestShrincsPaymentPublicKey'>,
+  assertCurrent: () => void
+): Promise<boolean> {
+  assertCurrent();
+  const { genesisHash, hrp } = paymentP2MRNetwork(network);
+  let page: PaymentWindow;
+  try {
+    page = parsePaymentWindow(descriptor, genesisHash, hrp);
+  } catch {
+    return false;
+  }
+  if (page.receive.length !== page.change.length) return false;
+  for (const [branch, children] of [
+    [0, page.receive],
+    [1, page.change],
+  ] as const) {
+    for (const { index, root } of children) {
+      const publicKey = await deriveShrincsPublicKey(
+        source.childBackup(branch, index),
+        ports,
+        assertCurrent
+      );
+      if (!shrincsOwnerKeyPaysTo(genesisHash, publicKey, '5220' + root))
+        return false;
+    }
+  }
+  return true;
 }
 
 export async function signRegtestShrincsPsbt(

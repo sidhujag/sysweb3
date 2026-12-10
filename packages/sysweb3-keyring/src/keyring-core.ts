@@ -31,6 +31,7 @@ import {
   type PaymentSource,
   type RegtestShrincsPorts,
   derivePaymentWindow,
+  verifySavedShrincsWindow,
   signPaymentWindowPsbt,
   deriveRegisteredPaymentSuccessor,
   type ShrincsRegistration,
@@ -2910,6 +2911,33 @@ export class KeyringCore<
         throw new Error('No payment backup for this account');
       return backup;
     });
+  }
+
+  public async verifySavedShrincsPaymentWindow(
+    descriptor: string,
+    accountIndex: number,
+    assertCurrent: () => void
+  ): Promise<boolean> {
+    const guard = this.capturePsbtSigningContext();
+    const current = () => {
+      guard();
+      assertCurrent();
+    };
+    current();
+    const network = this.getVault().activeNetwork;
+    paymentP2MRNetwork(network);
+    const source = this.slip27Account(accountIndex);
+    try {
+      return await verifySavedShrincsWindow(
+        source,
+        network,
+        descriptor,
+        this.shrincsPorts,
+        current
+      );
+    } finally {
+      source.destroy();
+    }
   }
 
   public async deriveP2MRPaymentWindow(
