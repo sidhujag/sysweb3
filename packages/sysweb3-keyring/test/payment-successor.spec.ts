@@ -140,3 +140,56 @@ test('discovery rederives canonical outputs lazily without trusting host ownersh
     )
   ).rejects.toThrow();
 });
+
+test('refund discovery verifies the origin and reads the value from the actual funding parent', async () => {
+  const marker = parent();
+  const script = Buffer.from(marker.outs[1]!.script);
+  const key = {
+    address: 'derived',
+    publicKey: '11'.repeat(48),
+    script: script.toString('hex'),
+  };
+  const registration = {
+    genesisHash: genesis,
+    hrp: 'sys',
+  } as ShrincsRegistration;
+  const refund = new Transaction();
+  refund.version = 2;
+  refund.addInput(Buffer.alloc(32, 1), 0);
+  refund.addOutput(script, 87654n);
+  const origin = { hex: marker.toHex(), vout: 1 };
+  const row = {
+    txid: refund.getId(),
+    vout: 0,
+    hex: refund.toHex(),
+    confirmations: 3,
+    origin,
+  };
+  const read = (candidate: typeof row) =>
+    discoverPaymentSuccessors(
+      registration,
+      async () => [candidate],
+      () => {},
+      async () => key
+    );
+  expect(await read(row)).toEqual([
+    {
+      ...key,
+      genesisHash: genesis,
+      txid: refund.getId(),
+      vout: 0,
+      confirmations: 3,
+      value: '87654',
+      origin: { txid: marker.getId(), vout: 1 },
+    },
+  ]);
+  await expect(read({ ...row, txid: marker.getId() })).rejects.toThrow();
+  await expect(read({ ...row, vout: 1 })).rejects.toThrow();
+  await expect(
+    read({ ...row, origin: { ...origin, vout: 0 } })
+  ).rejects.toThrow();
+  refund.outs[0]!.script = Buffer.from('5220' + 'cd'.repeat(32), 'hex');
+  await expect(
+    read({ ...row, txid: refund.getId(), hex: refund.toHex() })
+  ).rejects.toThrow();
+});

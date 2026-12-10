@@ -280,6 +280,7 @@ export type SyscoinOwnedReadOptions = Readonly<{
     guard: () => void
   ) => Promise<T>;
   discoverCompactOutputs?: import('./payment-p2mr').DiscoverCompactOutputs;
+  getPaymentSuccessorOrigin?: import('./payment-p2mr').GetPaymentSuccessorOrigin;
   authorizeP2MRWatchPage?: (descriptor: string) => void;
   getP2MRIssuedState?: () => Promise<{ receive: number; change: number }>;
   allocateUtxoAddress?: import('./utils/utxo-address-discovery').AllocateUtxoAddress;

@@ -233,6 +233,7 @@ export type SyscoinUtxoReadContext = Readonly<{
   reservePaymentSuccessor?: SyscoinOwnedReadOptions['reservePaymentSuccessor'];
   withPaymentSuccessorDerivation?: SyscoinOwnedReadOptions['withPaymentSuccessorDerivation'];
   discoverCompactOutputs?: SyscoinOwnedReadOptions['discoverCompactOutputs'];
+  getPaymentSuccessorOrigin?: SyscoinOwnedReadOptions['getPaymentSuccessorOrigin'];
   allocateUtxoAddress?: SyscoinOwnedReadOptions['allocateUtxoAddress'];
   getP2MRIssuedState?: SyscoinOwnedReadOptions['getP2MRIssuedState'];
   authorizeP2MRWatchPage?: SyscoinOwnedReadOptions['authorizeP2MRWatchPage'];
@@ -362,6 +363,7 @@ export function captureOwnedSyscoinRead(
       retainPaymentSuccessorPreview: options.retainPaymentSuccessorPreview,
       reservePaymentSuccessor: options.reservePaymentSuccessor,
       discoverCompactOutputs: options.discoverCompactOutputs,
+      getPaymentSuccessorOrigin: options.getPaymentSuccessorOrigin,
       withPaymentSuccessorDerivation: options.withPaymentSuccessorDerivation,
       ...(options.authorizeP2MRWatchPage && {
         authorizeP2MRWatchPage: options.authorizeP2MRWatchPage,

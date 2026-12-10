@@ -710,8 +710,14 @@ export async function deriveRegisteredPaymentSuccessor(
   return Object.freeze({ publicKey, address, script: opening.scriptPubKey });
 }
 
+type SuccessorOutpoint = Readonly<{ txid: string; vout: number }>;
+type SuccessorParentProof = Readonly<{ hex: string; vout: number }>;
+export type GetPaymentSuccessorOrigin = (
+  txid: string,
+  vout: number
+) => Promise<SuccessorParentProof | undefined>;
 export type RecoveredPaymentSuccessor = PaymentSuccessorOutput &
-  Readonly<{ address: string; value: string }>;
+  Readonly<{ address: string; value: string; origin?: SuccessorOutpoint }>;
 export type DiscoverCompactOutputs = (
   derive: (
     parentHex: string,
@@ -724,8 +730,21 @@ export type DiscoverCompactOutputs = (
     vout: number;
     hex: string;
     confirmations: number;
+    origin?: SuccessorParentProof;
   }>[]
 >;
+
+function parseSuccessorParent(hex: string): Transaction {
+  if (
+    typeof hex !== 'string' ||
+    !hex.length ||
+    hex.length > 8000000 ||
+    hex.length & 1 ||
+    !/^[0-9a-f]+$/i.test(hex)
+  )
+    throw new Error('Invalid payment successor parent');
+  return Transaction.fromHex(hex);
+}
 
 /** A marker recovers the private path but never attests exclusive custody of its leaf. */
 export async function discoverPaymentSuccessors(
@@ -748,15 +767,7 @@ export async function discoverPaymentSuccessors(
     vout: number
   ): Promise<RecoveredPaymentSuccessor | undefined> => {
     check();
-    if (
-      typeof hex !== 'string' ||
-      !hex.length ||
-      hex.length > 8000000 ||
-      hex.length & 1 ||
-      !/^[0-9a-f]+$/i.test(hex)
-    )
-      throw new Error('Invalid payment successor parent');
-    const parent = Transaction.fromHex(hex);
+    const parent = parseSuccessorParent(hex);
     const txid = parent.getId();
     const seed = readPaymentSuccessor(parent, { txid, vout }, genesisHash);
     if (!seed) return;
@@ -785,18 +796,46 @@ export async function discoverPaymentSuccessors(
     const outputs: (RecoveredPaymentSuccessor & { confirmations: number })[] =
       [];
     for (const row of rows) {
-      const recovered = await derive(row.hex, row.vout);
-      const id = row.txid + ':' + row.vout;
+      const { txid, vout, hex, confirmations, origin } = row;
+      const id = txid + ':' + vout;
       if (
-        !recovered ||
-        recovered.txid !== row.txid ||
-        !Number.isSafeInteger(row.confirmations) ||
-        row.confirmations < 0 ||
+        !Number.isSafeInteger(confirmations) ||
+        confirmations < 0 ||
         seen.has(id)
       )
         throw new Error('Invalid recovered payment successor');
+      const recovered = await derive(origin?.hex ?? hex, origin?.vout ?? vout);
+      if (!recovered) throw new Error('Invalid recovered payment successor');
+      let funding: RecoveredPaymentSuccessor = recovered;
+      if (origin) {
+        const parent = parseSuccessorParent(hex);
+        if (
+          parent.getId() !== txid ||
+          !Number.isSafeInteger(vout) ||
+          vout < 0 ||
+          vout >= parent.outs.length
+        )
+          throw new Error('Invalid payment funding outpoint');
+        const output = parent.outs[vout]!;
+        if (
+          output.value <= 0n ||
+          recovered.script !== Buffer.from(output.script).toString('hex')
+        )
+          throw new Error(
+            'Payment deposit does not match its recovered script'
+          );
+        funding = {
+          ...recovered,
+          txid,
+          vout,
+          value: output.value.toString(),
+          origin: { txid: recovered.txid, vout: recovered.vout },
+        };
+      } else if (recovered.txid !== txid || recovered.vout !== vout) {
+        throw new Error('Invalid recovered payment successor');
+      }
       seen.add(id);
-      outputs.push({ ...recovered, confirmations: row.confirmations });
+      outputs.push({ ...funding, confirmations });
     }
     return outputs;
   } finally {
@@ -878,7 +917,8 @@ export async function signPaymentWindowPsbt(
   signSlh?: SignP2MRPayment,
   freshParentAccountId?: number,
   watchPages: readonly string[] = [],
-  successorSigning?: PaymentSuccessorSigning
+  successorSigning?: PaymentSuccessorSigning,
+  getSuccessorOrigin?: GetPaymentSuccessorOrigin
 ) {
   const shrincs =
     typeof backup !== 'string' || backup.startsWith('sysshrincsdev1:');
@@ -1007,13 +1047,19 @@ export async function signPaymentWindowPsbt(
     }
   }
   if (registration && typeof backup !== 'string') {
-    for (const [parent, outpoint] of possibleSuccessors) {
-      const prevout = Buffer.from(parent.outs[outpoint.vout]!.script).toString(
-        'hex'
-      );
-      if (processed.has(prevout.slice(4))) continue;
+    const signFromMarker = async (
+      parent: Transaction,
+      outpoint: SuccessorOutpoint,
+      prevout: string,
+      original: boolean
+    ) => {
       const seed = readPaymentSuccessor(parent, outpoint, genesisHash);
-      if (!seed) continue;
+      if (
+        !seed ||
+        Buffer.from(parent.outs[outpoint.vout]!.script).toString('hex') !==
+          prevout
+      )
+        return false;
       current();
       const recovered = backup.successorBackup(seed);
       const { address, opening } = await describeShrincsPayment(
@@ -1023,7 +1069,7 @@ export async function signPaymentWindowPsbt(
         current
       );
       current();
-      if (opening.scriptPubKey !== prevout) continue;
+      if (opening.scriptPubKey !== prevout) return false;
       processed.add(prevout.slice(4));
       await signRegisteredShrincsPsbt(
         working,
@@ -1033,9 +1079,43 @@ export async function signPaymentWindowPsbt(
         ports,
         current,
         undefined,
-        { outpoint, signing: successorSigning }
+        original ? { outpoint, signing: successorSigning } : undefined
       );
       signed = true;
+      return true;
+    };
+    // Process original outpoints first regardless of input order. Within each script group only
+    // that exact input can reserve a compact witness; additional deposits always sign stateless.
+    for (const [parent, outpoint] of possibleSuccessors) {
+      const prevout = Buffer.from(parent.outs[outpoint.vout]!.script).toString(
+        'hex'
+      );
+      if (!processed.has(prevout.slice(4)))
+        await signFromMarker(parent, outpoint, prevout, true);
+    }
+    if (getSuccessorOrigin) {
+      for (const [parent, outpoint] of possibleSuccessors) {
+        const prevout = Buffer.from(
+          parent.outs[outpoint.vout]!.script
+        ).toString('hex');
+        if (processed.has(prevout.slice(4))) continue;
+        current();
+        const proof = await getSuccessorOrigin(outpoint.txid, outpoint.vout);
+        current();
+        if (!proof) continue;
+        const origin = parseSuccessorParent(proof.hex);
+        if (
+          !(await signFromMarker(
+            origin,
+            { txid: origin.getId(), vout: proof.vout },
+            prevout,
+            false
+          ))
+        )
+          throw new Error(
+            'Payment deposit origin does not match its funding script'
+          );
+      }
     }
   }
   if (!signed) throw new Error('No owned payment input in watch window');

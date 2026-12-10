@@ -3855,7 +3855,8 @@ export class KeyringCore<
                     signReserved:
                       this.shrincsPorts.signReservedPaymentSuccessor,
                   }
-                : undefined
+                : undefined,
+              read?.getPaymentSuccessorOrigin
             )
           ),
       };
