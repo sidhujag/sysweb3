@@ -407,8 +407,12 @@ async function signRegisteredShrincsPsbt(
         } finally {
           seed.fill(0);
         }
-        if (slot === 0 ? !/^fe[0-9a-f]{1094}$/i.test(signature) : !/^ff[0-9a-f]{11552}$/i.test(signature))
-          throw new Error('Wrong SHRINCS successor or stateless payment signature');
+        if (slot === 0) {
+          if (!/^fe[0-9a-f]{1094}$/i.test(signature))
+            throw new Error('Expected a slot-zero SHRINCS successor signature');
+        } else if (!/^ff[0-9a-f]{11552}$/i.test(signature)) {
+          throw new Error('Expected a stateless SHRINCS payment signature');
+        }
       } else {
         const depth = 255 - Number.parseInt(signature.slice(0, 2), 16);
         const expectedBytes = depth === 0 ? 5777 : 532 + 16 * depth;
