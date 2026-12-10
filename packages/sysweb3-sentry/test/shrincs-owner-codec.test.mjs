@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   bindSentryOwnerDraft,
+  inspectSentryOwnerDraft,
+  sentryP2MRRoot,
+  readShrincsOwnerReleaseProfile,
+  reviewSentryOwnerDraft,
+  shrincsReleasePaymentOpening,
   boundCollateralP2MRRoot,
   buildSentryRegistration,
   decodeSentryTransaction,
@@ -151,7 +156,7 @@ test('bound SHRINCS mode 3 and internally funded mode 4 encode different owner a
         chain: { ...base.chain, genesisHash: '11'.repeat(32) },
         boundCollateral: external,
       }),
-    /regtest/
+    { code: 'INVALID_NETWORK' }
   );
 });
 
@@ -178,6 +183,7 @@ test('incumbent widths, successor selection and operator authorization round-tri
           }),
       ]) {
         const result = builder();
+        assert.equal(inspectSentryOwnerDraft(result).requiresShrincsOwner, incumbent === 0xc6 || successor === 0xc6);
         const decoded = managementPayload(
           result.transactionHex,
           undefined,
@@ -246,3 +252,47 @@ test('binding a SHA-256 owner successor requires the wallet to select its suite'
   assert.throws(() => bindSentryOwnerDraft(draft, ctx, { ...opening, nextOwnerLeafVersion: 0xc2 }), { code: 'OWNER_INTENT' });
   assert.ok(bindSentryOwnerDraft(draft, ctx, { ...opening, nextOwnerLeafVersion: 0xc6 }));
 });
+
+const publicNetworks = [
+  [57, 'main', 'sys', '0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab'],
+  [5700, 'test', 'tsys', '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222'],
+];
+for (const [id, chain, hrp, genesis] of publicNetworks) {
+  test(`SHRINCS owner enrollment binds the active ${chain} profile and separates the payout key`, () => {
+    const status = { chain, blocks: 10, p2mr: { genesisHash: genesis, preparationActive: true,
+      nextBlockHeight: 11, shrincsPaymentActive: true, shrincsOwnerActive: true, paymentSignatureSuite: 'shrincs-sha256-v1' } };
+    const profile = readShrincsOwnerReleaseProfile(id, status);
+    assert.equal(profile.genesisHash, genesis);
+    for (const change of [{ shrincsOwnerActive: false }, { shrincsOwnerActive: undefined },
+      { nextBlockHeight: 10 }, { paymentSignatureSuite: 'development' }, { shrincsPaymentActive: false }]) {
+      assert.equal(readShrincsOwnerReleaseProfile(id, { ...status, p2mr: { ...status.p2mr, ...change } }), undefined);
+    }
+    assert.equal(readShrincsOwnerReleaseProfile(id === 57 ? 5700 : 57, status), undefined);
+    const owner = JSON.parse(readFileSync(new URL('./fixtures/shrincs-owner.json', import.meta.url)));
+    const root = sentryP2MRRoot(genesis, 'owner', owner.opening, 0xc6);
+    const cold = sentryColdKeyCommitment(genesis, 'a8'.repeat(32));
+    const funds = previousTransaction();
+    const collateral = previousTransaction('5220' + boundCollateralP2MRRoot(genesis, cold, root));
+    const input = { ...registration, chain: { genesisHash: genesis, era: 'pq-v4' },
+      inputs: [{ txid: decodeSentryTransaction(funds).txid, vout: 0 }],
+      outputs: [{ scriptHex: PAYOUT, valueSatoshis: '998000' }],
+      collateralOutpoint: { txid: decodeSentryTransaction(collateral).txid, vout: 0 },
+      boundCollateral: { coldKeyCommitment: cold, bootstrapOwnerRoot: root } };
+    const draft = buildSentryRegistration(input);
+    assert.equal(inspectSentryOwnerDraft(draft).requiresShrincsOwner, true);
+    const context = { chain: input.chain, network: { bech32Hrp: hrp, pubKeyHash: id === 57 ? 63 : 65, scriptHash: id === 57 ? 5 : 196 },
+      previousTransactions: [funds], allowOwnerPreparation: true, maxFeeSatoshis: '10000',
+      registration: { collateralVout: 0, collateralTransactionHex: collateral, requiredCollateralSatoshis: '1000000' } };
+    for (const extra of [{}, { allowShrincsOwner: true }, { shrincsOwnerReleaseProfile: { ...profile, genesisHash } },
+      { shrincsOwnerReleaseProfile: profile, network: { ...context.network, bech32Hrp: 'other' } }]) {
+      assert.throws(() => reviewSentryOwnerDraft(draft, { ...context, ...extra }), { code: 'UNSUPPORTED_ERA' });
+    }
+    const active = { ...context, shrincsOwnerReleaseProfile: profile };
+    const opening = { pqOwnerOpening: owner.opening, pqOwnerCommitment: 'a9'.repeat(32),
+      pqOwnerDerivationNonce: '12'.repeat(32), nextOwnerLeafVersion: 0xc6 };
+    assert.ok(bindSentryOwnerDraft(draft, active, opening));
+    const payoutScript = shrincsReleasePaymentOpening(id, status, owner.opening).scriptPubKey;
+    const reused = buildSentryRegistration({ ...input, payoutScript });
+    assert.throws(() => bindSentryOwnerDraft(reused, active, opening), { code: 'KEY_REUSE' });
+  });
+}

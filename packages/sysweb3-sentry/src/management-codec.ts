@@ -37,6 +37,7 @@ import type {
 } from './types.js';
 import {
   checkSentryP2MRLeafVersion,
+  checkShrincsOwnerGenesis,
   SENTRY_SLH_P2MR_LEAF_VERSION,
   sentryP2MRAddress,
   sentryCollateralRootFromCommitment,
@@ -59,6 +60,11 @@ function registrationService(bytes: Uint8Array): ServiceAddress {
 
 const SHRINCS_OWNER = 0xc6;
 const SHRINCS_MAX_SIGNATURE = 5777;
+
+export function requiresShrincsOwner(payload: ManagementPayload): boolean {
+  return ('ownerLeafVersion' in payload && payload.ownerLeafVersion === SHRINCS_OWNER) ||
+    ('nextOwnerLeafVersion' in payload && payload.nextOwnerLeafVersion === SHRINCS_OWNER);
+}
 
 function ownerSuite(version: number): number {
   return version === SHRINCS_OWNER ? version : checkSentryP2MRLeafVersion(version);
@@ -693,10 +699,7 @@ function validateManagement(
     operation,
     ownerDraft
   );
-  if ((('ownerLeafVersion' in payload && payload.ownerLeafVersion === SHRINCS_OWNER) ||
-      ('nextOwnerLeafVersion' in payload && payload.nextOwnerLeafVersion === SHRINCS_OWNER)) &&
-      chain.genesisHash !== '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194')
-    fail('INVALID_NETWORK', 'SHRINCS owners require the Syscoin regtest genesis');
+  if (requiresShrincsOwner(payload)) checkShrincsOwnerGenesis(chain.genesisHash);
   const isGlobal =
     operation === 'registerOperator' || operation === 'rotateOperator';
   if (

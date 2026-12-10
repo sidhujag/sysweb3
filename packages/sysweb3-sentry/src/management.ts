@@ -28,6 +28,7 @@ import {
   P2MR_OWNER_AUTHORITY,
   managementPayload,
   managementPayloadBytes,
+  requiresShrincsOwner,
   isEnrolledOwnerPayload,
   isSentryOwnerDraft,
   validateSentryOwnerDraft,
@@ -44,7 +45,7 @@ import {
   SENTRY_SHRINCS_OWNER_SUITE,
   SENTRY_SHRINCS_OWNER_CONTEXT,
   SYSCOIN_REGTEST_GENESIS,
-  regtestShrincsPaymentOpening,
+  shrincsOwnerKeyPaysTo,
   boundCollateralP2MRRoot,
   sentryColdKeyCommitment,
   verifyP2MRLeafSignature,
@@ -233,8 +234,7 @@ function opensCollateral(
 
 function checkOwnerPayoutKey(suite: number, genesis: string, key: string, ...scripts: string[]): void {
   if (suite !== SENTRY_SHRINCS_OWNER_SUITE) return checkPaymentPayoutKey(genesis, key, ...scripts);
-  const payment = regtestShrincsPaymentOpening(genesis, key).scriptPubKey;
-  if (scripts.some((script) => script.toLowerCase() === payment))
+  if (shrincsOwnerKeyPaysTo(genesis, key, ...scripts))
     fail('KEY_REUSE', 'A payment payout cannot use an exposed owner key');
 }
 
@@ -347,10 +347,14 @@ function reviewManagement(
     ownerDraft
   );
   const shrincs = 'ownerLeafVersion' in p && p.ownerLeafVersion === SENTRY_SHRINCS_OWNER_SUITE;
-  const shrincsSuccessor = 'nextOwnerLeafVersion' in p && p.nextOwnerLeafVersion === SENTRY_SHRINCS_OWNER_SUITE;
-  if ((shrincs || shrincsSuccessor) &&
-      (context.allowShrincsOwner !== true || request.chain.genesisHash !== SYSCOIN_REGTEST_GENESIS))
-    fail('UNSUPPORTED_ERA', 'Core has not activated SHRINCS owner authorization');
+  if (requiresShrincsOwner(p)) {
+    const profile = context.shrincsOwnerReleaseProfile;
+    const active = request.chain.genesisHash === SYSCOIN_REGTEST_GENESIS
+      ? context.allowShrincsOwner === true
+      : profile?.shrincsOwnerActive === true && profile.genesisHash === request.chain.genesisHash &&
+        profile.hrp === context.network.bech32Hrp;
+    if (!active) fail('UNSUPPORTED_ERA', 'Core has not activated SHRINCS owner authorization');
+  }
   if (owner && isEnrolledOwnerPayload(p) &&
       p.ownerLeafVersion !== (owner.leafVersion ?? SENTRY_SLH_P2MR_LEAF_VERSION))
     fail('INVALID_OWNER', 'Incumbent owner suite differs from the registered record');
@@ -702,8 +706,8 @@ function reviewManagement(
             (hex(p.pqOwnerCommitment) === bootstrapRoot ||
               (!shrincs && (sentryColdKeyCommitment(genesis, hex(opening)) === cold ||
                 sentryP2MRRoot(genesis, 'voting', hex(opening)) === hex(p.pqVotingCommitment))) ||
-              (shrincs ? regtestShrincsPaymentOpening(genesis, hex(opening)).scriptPubKey :
-                '5220' + sentryP2MRRoot(genesis, 'payment', hex(opening))) === payout))
+              (shrincs ? shrincsOwnerKeyPaysTo(genesis, hex(opening), payout) :
+                '5220' + sentryP2MRRoot(genesis, 'payment', hex(opening)) === payout)))
         )
           fail(
             'KEY_REUSE',
@@ -1534,6 +1538,7 @@ function inspectManagement(request: SentryManagementRequest, draft: boolean) {
   return {
     operation: request.operation,
     requiresRegisteredCollateral: requiresRegisteredCollateral(payload),
+    requiresShrincsOwner: requiresShrincsOwner(payload),
     proTxHash: payload.kind === 'register' ? undefined : payload.proTxHash,
     collateral:
       payload.kind === 'register' && !funded
