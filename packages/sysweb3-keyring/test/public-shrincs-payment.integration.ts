@@ -1,5 +1,3 @@
-jest.unmock('syscoinjs-lib');
-
 import { INetworkType } from '@sidhujag/sysweb3-network';
 import { SHRINCS_WORKER_BASE64 } from '@sidhujag/sysweb3-sentry/shrincs-worker-bytes';
 import { Psbt, Transaction } from 'bitcoinjs-lib';
@@ -219,6 +217,14 @@ test.each([
         transport
       );
       expect(quote.fee).toBeGreaterThan(0);
+      expect(transport.fetch).toHaveBeenCalledWith(
+        network.url + '/api/v2/utxo/' + encodeURIComponent(page.descriptor),
+        expect.objectContaining({ signal: transport.signal })
+      );
+      expect(transport.fetch).toHaveBeenCalledWith(
+        network.url + '/api/v2/tx/' + parent.getId(),
+        expect.objectContaining({ signal: transport.signal })
+      );
       expect(estimate.mock.calls[0][0].shrincsPayment).toEqual({
         status: ready,
         addresses: [page.receive[0]!.address],

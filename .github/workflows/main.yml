@@ -70,7 +70,6 @@ jobs:
           # forceExit preserves the test result; it does not skip assertions.
           NODE_ENV=test node ../../node_modules/jest/bin/jest.js --config jest.config.js --runInBand --silent --forceExit \
             test/payment-p2mr.spec.ts \
-            test/public-shrincs-payment.spec.ts \
             test/payment-hd-account.spec.ts \
             test/payment-slip27.spec.ts \
             test/unit/storage-core.spec.ts \
@@ -86,6 +85,11 @@ jobs:
           node test/software-entry-runtime.cjs
           node test/browser-device-unlock-runtime.cjs
           node test/public-buffer-runtime.cjs
+      - name: Validate public SHRINCS fee quotes and signatures with the real SDK
+        working-directory: packages/sysweb3-keyring
+        timeout-minutes: 3
+        run: |
+          NODE_ENV=test node ../../node_modules/jest/bin/jest.js --config jest.public-shrincs.config.js --runInBand --silent
       - name: Validate hardware transport and signing regressions
         working-directory: packages/sysweb3-keyring
         timeout-minutes: 10
