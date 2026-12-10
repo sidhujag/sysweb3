@@ -353,6 +353,7 @@ type ReadOnlySigner = {
   main: any;
   getOwnedAddress?: GetUtxoAddress;
   getPaymentWindows?: () => Promise<PaymentWindow[]>;
+  getPublicPaymentFeeStatus?: () => Promise<unknown>;
 };
 
 export class SyscoinTransactionsCore implements ISyscoinTransactions {
@@ -1136,13 +1137,23 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       // Ensure RBF is enabled by default if not explicitly set
       const finalTxOptions = { rbf: true, ...txOptions };
       const preparation = this.captureOwnedRead(ownedRead);
-      const { main, getOwnedAddress, getPaymentWindows } =
+      const { main, getOwnedAddress, getPaymentWindows, getPublicPaymentFeeStatus } =
         this.getReadOnlySigner(preparation.read);
       if (
         typeof getOwnedAddress !== 'function' ||
         main.blockbookURL !== preparation.read.network.url
       )
         throw new Error('Owned UTXO read adapter is unavailable');
+      const publicHd = preparation.account.paymentProfile === 'p2mr-hd-v1' &&
+        (preparation.read.network.chainId === 57 || preparation.read.network.chainId === 5700);
+      const publicStatus = publicHd ? await getPublicPaymentFeeStatus?.() : undefined;
+      preparation.read.assertCurrent();
+      if (publicHd && (
+        !publicStatus ||
+        typeof syscoinjs.utils.shrincsPaymentSuiteActive !== 'function' ||
+        !syscoinjs.utils.shrincsPaymentSuiteActive(main.network, publicStatus)
+      ))
+        throw new Error('Public SHRINCS fee sizing requires the matched payment profile');
       const owned = {
         ...preparation,
         main,
@@ -1159,6 +1170,13 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       // Only the selected account can establish which opening a v2 address uses.
       delete finalTxOptions.regtestShrincsPaymentAddress;
       delete finalTxOptions.regtestShrincsPaymentAddresses;
+      delete finalTxOptions.shrincsPayment;
+      if (publicHd && owned.paymentUtxos) {
+        finalTxOptions.shrincsPayment = {
+          status: publicStatus,
+          addresses: [...new Set(owned.paymentUtxos.utxos.map((row) => row.address))],
+        };
+      }
       if (
         owned.paymentUtxos &&
         owned.account.paymentSuite === 'regtest-shrincs'
@@ -1209,7 +1227,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       );
 
       owned.read.assertCurrent();
-      if (owned.account.paymentSuite === 'regtest-shrincs') {
+      if (publicHd || owned.account.paymentSuite === 'regtest-shrincs') {
         await attachRegtestPaymentParents(result.psbt, owned.read);
         owned.read.assertCurrent();
       }

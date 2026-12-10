@@ -185,6 +185,7 @@ type ShrincsRegistration = Readonly<{
   genesisHash: string;
   hrp: string;
   open(publicKey: string): ReturnType<typeof regtestShrincsPaymentOpening>;
+  releaseStatus?: Readonly<{ chain: string; blocks: number; p2mr: Readonly<Record<string, unknown>> }>;
 }>;
 
 function regtestShrincsRegistration(network: INetwork): ShrincsRegistration {
@@ -242,6 +243,7 @@ export async function requirePublicShrincsPaymentNetwork(
   });
   return {
     ...selected,
+    releaseStatus: snapshot,
     open: (key) => shrincsReleasePaymentOpening(chainId, snapshot, key),
   };
 }

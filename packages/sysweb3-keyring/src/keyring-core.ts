@@ -3874,6 +3874,15 @@ export class KeyringCore<
     if (!ownedRead) return { main: syscoinMainSigner };
     return {
       main: syscoinMainSigner,
+      getPublicPaymentFeeStatus: async () => {
+        ownedRead.assertCurrent();
+        const profile = await requirePublicShrincsPaymentNetwork(
+          network,
+          this.shrincsPorts,
+          ownedRead.assertCurrent
+        );
+        return profile.releaseStatus;
+      },
       getPaymentWindows: async () =>
         (await this.discoverPaymentAccount(ownedRead)).windows,
       getOwnedAddress: (xpub: string, isChangeAddress: boolean) => {

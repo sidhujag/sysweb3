@@ -1,6 +1,7 @@
 import { INetworkType } from '@sidhujag/sysweb3-network';
 import { SHRINCS_WORKER_BASE64 } from '@sidhujag/sysweb3-sentry/shrincs-worker-bytes';
 import { Psbt, Transaction } from 'bitcoinjs-lib';
+import * as syscoinjs from 'syscoinjs-lib';
 
 import {
   derivePaymentWindow,
@@ -8,6 +9,8 @@ import {
   signPaymentWindowPsbt,
 } from '../src/payment-p2mr';
 import { Slip27PaymentAccount } from '../src/payment-slip27';
+import { SyscoinTransactionsCore } from '../src/transactions/syscoin-core';
+import { KeyringAccountType } from '../src/types';
 
 type Wasm = {
   memory: WebAssembly.Memory;
@@ -23,7 +26,8 @@ const shrincsModule = WebAssembly.compile(
   Buffer.from(SHRINCS_WORKER_BASE64, 'base64')
 );
 const load = async () =>
-  (await WebAssembly.instantiate(await shrincsModule)).exports as unknown as Wasm;
+  (await WebAssembly.instantiate(await shrincsModule))
+    .exports as unknown as Wasm;
 const fixtureMnemonic =
   'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const current = () => undefined;
@@ -128,6 +132,97 @@ test.each([
         script: Buffer.from('5220' + page.change[0]!.root, 'hex'),
         value: 90000n,
       });
+      const sysNetwork =
+        chainId === 57
+          ? syscoinjs.utils.syscoinNetworks.mainnet
+          : syscoinjs.utils.syscoinNetworks.testnet;
+      const main = new syscoinjs.SyscoinJSLib(null, network.url, sysNetwork);
+      const estimate = jest.spyOn(main, 'createTransaction');
+      const hd = KeyringAccountType.HDAccount;
+      let feeStatus: unknown = ready;
+      const transactions = new SyscoinTransactionsCore(
+        () => {
+          throw Error('Fee review used the signer');
+        },
+        () => ({
+          main,
+          getOwnedAddress: async () => page.change[0]!.address,
+          getPaymentWindows: async () => [page],
+          getPublicPaymentFeeStatus: async () => feeStatus,
+        }),
+        () => ({
+          accounts: {
+            HDAccount: {
+              0: {
+                id: 0,
+                address: page.receive[0]!.address,
+                xpub: page.descriptor,
+                paymentProfile: 'p2mr-hd-v1',
+              },
+            },
+            Imported: {},
+            Ledger: {},
+            Trezor: {},
+          } as any,
+          activeAccountId: 0,
+          activeAccountType: hd,
+          activeNetwork: network,
+        }),
+        {},
+        () => current,
+        'session',
+        current
+      );
+      const transport = {
+        signal: new AbortController().signal,
+        assertCurrent: current,
+        fetch: jest.fn(async (args: RequestInfo | URL) => {
+          const path = new URL(String(args)).pathname;
+          if (
+            path.startsWith('/api/v2/utxo/') &&
+            decodeURIComponent(path.slice(13)) === page.descriptor
+          )
+            return Response.json([
+              {
+                txid: parent.getId(),
+                vout: 0,
+                value: '100000',
+                address: page.receive[0]!.address,
+                confirmations: 1,
+              },
+            ]);
+          if (path === '/api/v2/tx/' + parent.getId())
+            return Response.json({ hex: parent.toHex() });
+          throw Error('Unexpected fixture request: ' + path);
+        }),
+      };
+      const request = {
+        amount: '0.0009',
+        receivingAddress: page.change[0]!.address,
+        feeRate: 0.00000001,
+        txOptions: {
+          shrincsPayment: { status: null, addresses: ['caller-supplied'] },
+        },
+      };
+      feeStatus = undefined;
+      await expect(
+        transactions.getEstimateSysTransactionFee(request, transport)
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/matched payment profile/),
+      });
+      expect(transport.fetch).not.toHaveBeenCalled();
+      feeStatus = ready;
+      const quote = await transactions.getEstimateSysTransactionFee(
+        request,
+        transport
+      );
+      expect(quote.fee).toBeGreaterThan(0);
+      expect(estimate.mock.calls[0][0].shrincsPayment).toEqual({
+        status: ready,
+        addresses: [page.receive[0]!.address],
+      });
+      estimate.mockRestore();
+
       const untouched = psbt.toHex();
       const stopped = {
         ...ports,
