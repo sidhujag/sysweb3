@@ -4,13 +4,17 @@ import { Psbt, Transaction } from 'bitcoinjs-lib';
 import * as syscoinjs from 'syscoinjs-lib';
 
 import {
+  derivePaymentSuccessor,
   derivePaymentWindow,
   paymentP2MRNetwork,
   signPaymentWindowPsbt,
 } from '../src/payment-p2mr';
 import { Slip27PaymentAccount } from '../src/payment-slip27';
+import { readPaymentSuccessor } from '../src/payment-successor';
+import { buildPaymentSuccessorQuote } from '../src/payment-successor-quote';
 import { SyscoinTransactionsCore } from '../src/transactions/syscoin-core';
 import { KeyringAccountType } from '../src/types';
+import { PsbtUtils } from '../src/utils/psbt';
 
 type Wasm = {
   memory: WebAssembly.Memory;
@@ -140,6 +144,8 @@ test.each([
       const estimate = jest.spyOn(main, 'createTransaction');
       const hd = KeyringAccountType.HDAccount;
       let feeStatus: unknown = ready;
+      let quotePortEnabled = false;
+      const retainPreview = jest.fn();
       const transactions = new SyscoinTransactionsCore(
         () => {
           throw Error('Fee review used the signer');
@@ -149,6 +155,19 @@ test.each([
           getOwnedAddress: async () => page.change[0]!.address,
           getPaymentWindows: async () => [page],
           getPublicPaymentFeeStatus: async () => feeStatus,
+          ...(quotePortEnabled && {
+            paymentSuccessorQuote: {
+              minimumChangeSatoshis: 1000n,
+              freshNonce: () => '98'.repeat(16),
+              derive: (
+                seed: Parameters<
+                  Parameters<typeof buildPaymentSuccessorQuote>[1]['derive']
+                >[0]
+              ) =>
+                derivePaymentSuccessor(source, network, seed, ports, current),
+              retainPreview,
+            },
+          }),
         }),
         () => ({
           accounts: {
@@ -230,6 +249,38 @@ test.each([
         addresses: [page.receive[0]!.address],
       });
       estimate.mockRestore();
+
+      // Exercise the actual ordinary SDK Send quote. Host-only enrollment
+      // material is not threaded through transaction options or the UI quote.
+      const withChange = {
+        ...request,
+        amount: '0.0007',
+        receivingAddress: page.receive[0]!.address,
+      };
+      const base = await transactions.getEstimateSysTransactionFee(
+        withChange,
+        transport
+      );
+      quotePortEnabled = true;
+      const rotated = await transactions.getEstimateSysTransactionFee(
+        withChange,
+        transport
+      );
+      expect(Math.round((rotated.fee - base.fee) * 1e8)).toBe(35);
+      expect(rotated).not.toHaveProperty('successor');
+      expect(retainPreview).toHaveBeenCalledTimes(1);
+      const authenticated = PsbtUtils.fromPali(rotated.psbt, network);
+      const rotatedTx = Transaction.fromBuffer(
+        authenticated.data.globalMap.unsignedTx.toBuffer()
+      );
+      expect(
+        readPaymentSuccessor(
+          rotatedTx,
+          retainPreview.mock.calls[0]![0],
+          genesisHash
+        )?.nonce
+      ).toBe('98'.repeat(16));
+      expect(sign).not.toHaveBeenCalled();
 
       const untouched = psbt.toHex();
       const stopped = {

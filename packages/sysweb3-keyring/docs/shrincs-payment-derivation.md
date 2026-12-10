@@ -35,11 +35,19 @@ explicitly or identified by the authenticated wallet record. A portable leaf
 backup can spend its original output and retains its development import
 convention. It cannot derive other SLIP-0027 leaves.
 
-Deterministic mnemonic leaves always sign in stateless mode. Restoring the same
-mnemonic on multiple devices is safe for that signing mode. Short mode requires
-a separately enrolled, exclusively held live signer. Its counter lives in
-WASM memory and consumes the one-time leaf before signing. Loss of that
-instance, wallet lock, or import disables short signing for that key.
+Ordinary receive and indexed change keys use stateless signatures. An eligible public
+SYS Send can instead derive its change from the account’s private scheme node using
+the labels `payment-successor-v1`, genesis, first input txid, first input vout,
+change vout, and a locally sampled 16-byte nonce. Integers use decimal ASCII and
+hashes and the nonce use lowercase hex. A zero-value final output carries a
+24-byte payload consisting of ASCII `PSR1`, the four-byte little-endian change
+vout, and the nonce. The signer checks the complete funding transaction and the
+rederived script. Phrase recovery uses the same public marker and signs statelessly.
+
+Only the issuing wallet can record a locally generated change grant. It reserves
+index zero once, after verifying confirmation of that exact outpoint, before using
+the compact payment signer. An unconfirmed or missing grant falls back to stateless
+signing. A subsequent payment to the same script does not create another grant.
 
 New records carry `paymentKeyDerivation: slip27-shrincs-v1`. Existing
 unmarked development HD payment records retain their historical derivation.

@@ -1,4 +1,3 @@
-import type { RegtestShrincsPorts, SignP2MRPayment } from './payment-p2mr';
 import { createVaultPersistence } from './storage-core';
 
 import type {
@@ -6,6 +5,7 @@ import type {
   DeviceUnlockPort,
   KeyringStoragePort,
 } from './keyring-core';
+import type { RegtestShrincsPorts, SignP2MRPayment } from './payment-p2mr';
 import type { VaultPersistence } from './storage-core';
 import type { CaptureEvmSubmission } from './transactions/evm-submission';
 
@@ -92,16 +92,17 @@ export interface KeyringHostBinding {
   readonly [bindingBrand]: true;
 }
 
-type PreparedHost = Omit<BoundHost, 'deviceUnlockPort'> & RegtestShrincsPorts & {
-  authority: KeyringHost;
-  signP2MRPayment?: SignP2MRPayment;
-  captureEvmSubmission: CaptureEvmSubmission | null;
-  secretLifetime: SecretLifetimePolicy;
-  deviceUnlock?: {
-    port: DeviceUnlockPort;
-    receive(controls: DeviceUnlockControls): void;
+type PreparedHost = Omit<BoundHost, 'deviceUnlockPort'> &
+  RegtestShrincsPorts & {
+    authority: KeyringHost;
+    signP2MRPayment?: SignP2MRPayment;
+    captureEvmSubmission: CaptureEvmSubmission | null;
+    secretLifetime: SecretLifetimePolicy;
+    deviceUnlock?: {
+      port: DeviceUnlockPort;
+      receive(controls: DeviceUnlockControls): void;
+    };
   };
-};
 
 const bindings = new WeakMap<KeyringHostBinding, PreparedHost>();
 
@@ -130,6 +131,7 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     deriveRegtestShrincsPaymentPublicKey,
     signRegtestShrincsPayment,
     signFreshRegtestShrincsPayment,
+    signReservedPaymentSuccessor,
     verifyRegtestShrincsPayment,
     receiveDeviceUnlock,
     secretLifetime = 'session',
@@ -145,8 +147,17 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     );
   if (signP2MRPayment !== undefined && typeof signP2MRPayment !== 'function')
     throw new TypeError('Invalid local P2MR payment signer');
-  for (const port of [requireRegtestShrincsPayment, readPublicShrincsPaymentStatus, deriveRegtestShrincsPaymentPublicKey, signRegtestShrincsPayment, signFreshRegtestShrincsPayment, verifyRegtestShrincsPayment]) {
-    if (port !== undefined && typeof port !== 'function') throw new TypeError('Invalid SHRINCS wallet capability');
+  for (const port of [
+    requireRegtestShrincsPayment,
+    readPublicShrincsPaymentStatus,
+    deriveRegtestShrincsPaymentPublicKey,
+    signRegtestShrincsPayment,
+    signFreshRegtestShrincsPayment,
+    signReservedPaymentSuccessor,
+    verifyRegtestShrincsPayment,
+  ]) {
+    if (port !== undefined && typeof port !== 'function')
+      throw new TypeError('Invalid SHRINCS wallet capability');
   }
   const dependencies = {
     ...storage,
@@ -158,6 +169,7 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     deriveRegtestShrincsPaymentPublicKey,
     signRegtestShrincsPayment,
     signFreshRegtestShrincsPayment,
+    signReservedPaymentSuccessor,
     verifyRegtestShrincsPayment,
     secretLifetime,
   };

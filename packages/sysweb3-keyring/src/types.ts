@@ -270,6 +270,16 @@ export type SyscoinOwnedReadOptions = Readonly<{
   assertCurrent: () => void;
   fetch: typeof globalThis.fetch;
   signal: AbortSignal;
+  compactDiscoveryPending?: () => boolean;
+  retainPaymentSuccessorPreview?: (
+    output: import('./payment-p2mr').PaymentSuccessorOutput
+  ) => void;
+  reservePaymentSuccessor?: import('./payment-p2mr').PaymentSuccessorSigning['reserve'];
+  withPaymentSuccessorDerivation?: <T>(
+    work: () => Promise<T>,
+    guard: () => void
+  ) => Promise<T>;
+  discoverCompactOutputs?: import('./payment-p2mr').DiscoverCompactOutputs;
   authorizeP2MRWatchPage?: (descriptor: string) => void;
   getP2MRIssuedState?: () => Promise<{ receive: number; change: number }>;
   allocateUtxoAddress?: import('./utils/utxo-address-discovery').AllocateUtxoAddress;
@@ -443,6 +453,18 @@ export interface IKeyringManager {
   decryptSLHDSASessionState: (cipherText: string) => string;
   encryptSLHDSASessionState: (plainText: string) => string;
   importTrezorAccount: (label?: string) => Promise<IKeyringAccountState>;
+  discoverPaymentSuccessorOutputs: (
+    read: SyscoinOwnedReadOptions,
+    target?: Readonly<{
+      id: number;
+      type: KeyringAccountType;
+      expectedXpub: string;
+    }>
+  ) => Promise<
+    (import('./payment-p2mr').RecoveredPaymentSuccessor & {
+      confirmations: number;
+    })[]
+  >;
   discoverP2MRPaymentAccount: (
     read: SyscoinOwnedReadOptions,
     issued?: { receive: number; change: number }
