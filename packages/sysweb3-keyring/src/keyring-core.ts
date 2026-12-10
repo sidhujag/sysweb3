@@ -1,12 +1,35 @@
+import ecc from '@bitcoinerlab/secp256k1';
 import {
-  Slip27PaymentAccount,
-  paymentKeyDerivation,
-  type PaymentKeyDerivation,
-} from './payment-slip27';
+  INetwork,
+  INetworkType,
+  getNetworkConfig,
+} from '@sidhujag/sysweb3-network';
+import { encodeRegtestShrincsBackup } from '@sidhujag/sysweb3-sentry/p2mr';
+import { BIP32Factory } from 'bip32';
+import { Psbt } from 'bitcoinjs-lib';
+import bs58check from 'bs58check';
+import crypto from 'crypto';
+import CryptoJS from 'crypto-js';
+import mapValues from 'lodash/mapValues';
+import omit from 'lodash/omit';
+import * as syscoinjs from 'syscoinjs-lib';
+import * as BIP84 from 'syscoinjs-lib/bip84-replacement';
 
-import type {
-  PaymentSource,
-  RegtestShrincsPorts,
+import { currentVaultRefusals } from './current-vault-refusal';
+import { isHexString } from './ethers-v6';
+import {
+  assertHardwareOperationCurrent,
+  captureHardwareTransactionAuthority,
+} from './hardware-transaction-authority';
+import {
+  initialActiveImportedAccountState,
+  initialActiveLedgerAccountState,
+  initialActiveTrezorAccountState,
+} from './initial-state';
+import { takeKeyringHostBinding } from './keyring-host';
+import {
+  type PaymentSource,
+  type RegtestShrincsPorts,
   derivePaymentWindow,
   signPaymentWindowPsbt,
   deriveRegisteredPaymentSuccessor,
@@ -23,53 +46,17 @@ import type {
   requireShrincsNetwork,
   requirePublicShrincsPaymentNetwork,
 } from './payment-p2mr';
-
-import ecc from '@bitcoinerlab/secp256k1';
 import {
-  INetwork,
-  INetworkType,
-  getNetworkConfig,
-} from '@sidhujag/sysweb3-network';
-
-// Reference embedded bitcoinjs from syscoinjs-lib
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const bjs: any = (syscoinjs.utils as any).bitcoinjs;
-
-const LEGACY_ENCRYPTION_KDF = 'pbkdf2-sha512-20000';
-const SLH_DSA_DERIVATION_VERSION = 1;
-// Preserve Pali v1 SLH derivation: first 32 bytes of the account-scoped HMAC.
-// Pali expands this setup secret into the 48-byte SLH skSeed/skPrf/pkSeed tuple.
-const SLH_DSA_SETUP_SECRET_HEX_LENGTH = 64;
-const SLH_DSA_PARAMETER_SET = 'SLH-DSA-SHA2-128-24';
-
-import { encodeRegtestShrincsBackup } from '@sidhujag/sysweb3-sentry/p2mr';
-import { BIP32Factory } from 'bip32';
-import { Psbt } from 'bitcoinjs-lib';
-import bs58check from 'bs58check';
-import crypto from 'crypto';
-import CryptoJS from 'crypto-js';
-import mapValues from 'lodash/mapValues';
-import omit from 'lodash/omit';
-import * as syscoinjs from 'syscoinjs-lib';
-import * as BIP84 from 'syscoinjs-lib/bip84-replacement';
+  Slip27PaymentAccount,
+  paymentKeyDerivation,
+  type PaymentKeyDerivation,
+} from './payment-slip27';
 import {
   discoverPaymentWindows,
   parsePaymentWindow,
   validatePaymentRange,
   type PaymentWindowRequest,
 } from './payment-window';
-import { currentVaultRefusals } from './current-vault-refusal';
-import { isHexString } from './ethers-v6';
-import {
-  assertHardwareOperationCurrent,
-  captureHardwareTransactionAuthority,
-} from './hardware-transaction-authority';
-import {
-  initialActiveImportedAccountState,
-  initialActiveLedgerAccountState,
-  initialActiveTrezorAccountState,
-} from './initial-state';
-import { takeKeyringHostBinding } from './keyring-host';
 import {
   decryptPrivateRecordBytes,
   sealPublicRecordCheckpoint,
@@ -153,6 +140,17 @@ import type {
   UtxoAddressDiscoveryState,
   UtxoIssuedAddress,
 } from './utils/utxo-address-discovery';
+
+// Reference embedded bitcoinjs from syscoinjs-lib
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const bjs: any = (syscoinjs.utils as any).bitcoinjs;
+
+const LEGACY_ENCRYPTION_KDF = 'pbkdf2-sha512-20000';
+const SLH_DSA_DERIVATION_VERSION = 1;
+// Preserve Pali v1 SLH derivation: first 32 bytes of the account-scoped HMAC.
+// Pali expands this setup secret into the 48-byte SLH skSeed/skPrf/pkSeed tuple.
+const SLH_DSA_SETUP_SECRET_HEX_LENGTH = 64;
+const SLH_DSA_PARAMETER_SET = 'SLH-DSA-SHA2-128-24';
 
 function isValidVaultSecret(value: unknown): value is string {
   if (typeof value !== 'string' || !value) return false;
