@@ -1825,6 +1825,34 @@ export class KeyringCore<
       : work();
   }
 
+  /** Derive public change for a replacement using the active mnemonic account. */
+  public derivePaymentSuccessor = async (
+    ownedRead: SyscoinOwnedReadOptions,
+    input: Parameters<typeof deriveRegisteredPaymentSuccessor>[2]
+  ) => {
+    const seed = Object.freeze({ ...input });
+    const { accountId, accountType, read } = captureOwnedSyscoinRead(
+      ownedRead,
+      this.getAccountsState,
+      this.capturePublicWalletContext
+    );
+    const account = this.getVault().accounts[accountType]?.[accountId];
+    if (
+      accountType !== KeyringAccountType.HDAccount ||
+      account?.xpub !== read.xpub ||
+      account?.paymentProfile !== 'p2mr-hd-v1' ||
+      account.paymentKeyDerivation !== 'slip27-shrincs-v1'
+    )
+      throw new Error('Expected the active mnemonic payment account');
+    const profile = await requirePublicShrincsPaymentNetwork(
+      read.network,
+      this.shrincsPorts,
+      read.assertCurrent
+    );
+    read.assertCurrent();
+    return this.deriveOwnedPaymentSuccessor(account, read, profile, seed);
+  };
+
   private async discoverOwnedPaymentSuccessors(
     account: IKeyringAccountState,
     read: SyscoinUtxoReadContext

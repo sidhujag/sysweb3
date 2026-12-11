@@ -454,6 +454,12 @@ export interface IKeyringManager {
   decryptSLHDSASessionState: (cipherText: string) => string;
   encryptSLHDSASessionState: (plainText: string) => string;
   importTrezorAccount: (label?: string) => Promise<IKeyringAccountState>;
+  derivePaymentSuccessor: (
+    read: SyscoinOwnedReadOptions,
+    seed: import('./payment-successor').PaymentSuccessorSeed
+  ) => Promise<
+    Readonly<{ address: string; publicKey: string; script: string }>
+  >;
   discoverPaymentSuccessorOutputs: (
     read: SyscoinOwnedReadOptions,
     target?: Readonly<{

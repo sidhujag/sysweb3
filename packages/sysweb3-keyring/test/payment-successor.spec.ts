@@ -25,6 +25,17 @@ function parent() {
   return tx;
 }
 
+test('a cancellation recovers its sole wallet output from a zero-index marker', () => {
+  const tx = parent();
+  tx.outs.splice(0, 1);
+  tx.outs[1]!.script = paymentSuccessorScript(0, nonce);
+  const read = () =>
+    readPaymentSuccessor(tx, { txid: tx.getId(), vout: 0 }, genesis);
+  expect(read()).toMatchObject({ changeVout: 0, nonce });
+  tx.outs.splice(1, 0, tx.outs[0]!);
+  expect(read()).toBeUndefined();
+});
+
 test('only the exact outpoint recovers its committed successor marker', () => {
   const tx = parent();
   const outpoint = { txid: tx.getId(), vout: 1 };

@@ -66,8 +66,8 @@ export function readPaymentSuccessor(
     !uint32(outpoint.vout) ||
     parent.getId() !== outpoint.txid ||
     !parent.ins.length ||
-    parent.outs.length < 3 ||
-    outpoint.vout < 1 ||
+    parent.outs.length < 2 ||
+    (outpoint.vout === 0 && parent.outs.length !== 2) ||
     outpoint.vout >= parent.outs.length - 1
   )
     return;
