@@ -527,27 +527,29 @@ test('portable receive/0, receive and change paths recover and authorize their o
     )
   ).rejects.toThrow(/asset allocations/);
   expect(assetSpend.data.inputs[0]!.finalScriptWitness).toBeUndefined();
+  const sign = (psbt: Psbt) =>
+    signPaymentWindowPsbt(psbt, backup, page.descriptor, active, ports, guard);
   const wrong = make('p2mr/1/6');
-  await expect(
-    signPaymentWindowPsbt(wrong, backup, page.descriptor, active, ports, guard)
-  ).rejects.toThrow(/mismatch/);
+  await expect(sign(wrong)).rejects.toThrow(/mismatch/);
   expect(wrong.data.inputs.every((input) => !input.finalScriptWitness)).toBe(
     true
   );
   calls.length = 0;
-  const signed = await signPaymentWindowPsbt(
-    make('p2mr/0/6'),
-    backup,
-    page.descriptor,
-    active,
-    ports,
-    guard
-  );
+  const signed = await sign(make('p2mr/0/6'));
   expect(calls[0]).toBe('52'.repeat(48));
   expect(new Set(calls).size).toBe(3);
   expect(
     signed.extractTransaction().ins.every((input) => input.witness.length === 4)
   ).toBe(true);
+  const partial = make('p2mr/0/6');
+  partial.updateInput(0, {
+    finalScriptWitness: signed.data.inputs[0]!.finalScriptWitness!,
+  });
+  const remaining = calls.slice(1);
+  calls.length = 0;
+  await sign(partial);
+  expect(calls).toEqual(remaining);
+  expect(partial.toHex()).toBe(signed.toHex());
   const genesis = page.descriptor.split(':')[1]!;
   expect(parsePaymentWindow(page.descriptor, genesis, 'bcrt')).toEqual(page);
   const duplicate = page.descriptor.split(':');

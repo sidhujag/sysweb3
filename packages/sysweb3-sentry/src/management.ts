@@ -38,6 +38,7 @@ import {
   validateSentryManagementRequest,
   type ManagementPayload,
 } from './management-codec.js';
+import { verifySentrySlhSignature } from './slh-verification.js';
 import {
   SENTRY_SLH_P2MR_LEAF_VERSION,
   SENTRY_SHRINCS_OWNER_SUITE,
@@ -1198,14 +1199,11 @@ async function verifyAuthority(
         new TextEncoder().encode(auth.context!)
       );
     }
-    const { slh_dsa_shake_128s } = await import(
-      '@noble/post-quantum/slh-dsa.js'
-    );
-    return slh_dsa_shake_128s.verify(
+    return verifySentrySlhSignature(
       signature,
       digest,
       fromHex(auth.keyIdentity),
-      { context: new TextEncoder().encode(auth.context!) }
+      new TextEncoder().encode(auth.context!)
     );
   } catch {
     return false;
