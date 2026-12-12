@@ -1,4 +1,5 @@
 import { Buffer } from 'buffer';
+
 import type { Transaction } from 'bitcoinjs-lib';
 
 const tag = Buffer.from('PSR1', 'ascii');
@@ -17,14 +18,29 @@ export type PaymentSuccessorSeed = Readonly<{
 /** Restricted to a distinct derivation subtree; never a regular HD child. */
 export function paymentSuccessorLabels(seed: PaymentSuccessorSeed) {
   const { genesis, anchorTxid, anchorVout, changeVout, nonce } = seed;
-  if (!hex32.test(genesis) || !hex32.test(anchorTxid) ||
-      !uint32(anchorVout) || !uint32(changeVout) || !nonce16.test(nonce))
+  if (
+    !hex32.test(genesis) ||
+    !hex32.test(anchorTxid) ||
+    !uint32(anchorVout) ||
+    !uint32(changeVout) ||
+    !nonce16.test(nonce)
+  )
     throw new Error('Invalid SHRINCS payment successor');
-  return ['payment-successor-v1', genesis, anchorTxid, String(anchorVout), String(changeVout), nonce] as const;
+  return [
+    'payment-successor-v1',
+    genesis,
+    anchorTxid,
+    String(anchorVout),
+    String(changeVout),
+    nonce,
+  ] as const;
 }
 
 /** Versioned recovery data. Contains no key material or authority grant. */
-export function paymentSuccessorScript(changeVout: number, nonce: string): Buffer {
+export function paymentSuccessorScript(
+  changeVout: number,
+  nonce: string
+): Buffer {
   if (!uint32(changeVout) || !nonce16.test(nonce))
     throw new Error('Invalid SHRINCS payment successor marker');
   const script = Buffer.alloc(26);
@@ -43,23 +59,42 @@ export function readPaymentSuccessor(
   outpoint: Readonly<{ txid: string; vout: number }>,
   genesis: string
 ): PaymentSuccessorSeed | undefined {
-  if (parent.version !== 2 || !hex32.test(genesis) || !hex32.test(outpoint.txid) ||
-      !uint32(outpoint.vout) || parent.getId() !== outpoint.txid || !parent.ins.length ||
-      parent.outs.length < 3 || outpoint.vout < 1 || outpoint.vout >= parent.outs.length - 1)
+  if (
+    parent.version !== 2 ||
+    !hex32.test(genesis) ||
+    !hex32.test(outpoint.txid) ||
+    !uint32(outpoint.vout) ||
+    parent.getId() !== outpoint.txid ||
+    !parent.ins.length ||
+    parent.outs.length < 2 ||
+    (outpoint.vout === 0 && parent.outs.length !== 2) ||
+    outpoint.vout >= parent.outs.length - 1
+  )
     return;
   if (parent.outs.slice(0, -1).some(({ script }) => script[0] === 0x6a)) return;
   const marker = parent.outs.at(-1)!;
   const change = parent.outs[outpoint.vout]!;
   const anchor = parent.ins[0]!;
   const b = Buffer.from(marker.script);
-  if (marker.value !== 0n || b.length !== 26 ||
-      !Buffer.from(change.script).subarray(0, 2).equals(Buffer.from([0x52, 0x20])) ||
-      change.script.length !== 34 || change.value <= 0n ||
-      !Number.isInteger(anchor.index) || anchor.index === 0xffffffff)
+  if (
+    marker.value !== 0n ||
+    b.length !== 26 ||
+    !Buffer.from(change.script)
+      .subarray(0, 2)
+      .equals(Buffer.from([0x52, 0x20])) ||
+    change.script.length !== 34 ||
+    change.value <= 0n ||
+    !Number.isInteger(anchor.index) ||
+    anchor.index === 0xffffffff
+  )
     return;
   const nonce = b.subarray(10).toString('hex');
-  if (b.readUInt32LE(6) !== outpoint.vout || !nonce16.test(nonce) ||
-      !b.equals(paymentSuccessorScript(outpoint.vout, nonce))) return;
+  if (
+    b.readUInt32LE(6) !== outpoint.vout ||
+    !nonce16.test(nonce) ||
+    !b.equals(paymentSuccessorScript(outpoint.vout, nonce))
+  )
+    return;
   const result = {
     genesis,
     anchorTxid: Buffer.from(anchor.hash).reverse().toString('hex'),

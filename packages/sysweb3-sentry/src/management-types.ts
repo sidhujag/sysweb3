@@ -1,3 +1,4 @@
+import type { ShrincsOwnerReleaseProfile } from './p2mr.js';
 import type {
   SentryChain,
   SentryNodeState,
@@ -65,7 +66,8 @@ export interface SentryManagementContext {
   /** Independently resolved Core preparation-phase capability, never a dapp toggle. */
   allowOperatorPreparation?: boolean;
   allowOwnerPreparation?: boolean;
-  allowShrincsOwner?: boolean;
+  /** Resolved from the wallet's own chain status by readShrincsOwnerReleaseProfile. */
+  shrincsOwnerReleaseProfile?: ShrincsOwnerReleaseProfile;
   /** Locally selected replacement or funded collateral script. */
   approvedCollateralScript?: string;
   registration?: {

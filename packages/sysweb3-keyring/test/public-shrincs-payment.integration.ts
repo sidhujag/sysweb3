@@ -8,10 +8,11 @@ import {
   derivePaymentWindow,
   paymentP2MRNetwork,
   signPaymentWindowPsbt,
+  verifySavedShrincsWindow,
 } from '../src/payment-p2mr';
-import { buildPaymentSuccessorQuote } from '../src/payment-successor-quote';
-import { readPaymentSuccessor } from '../src/payment-successor';
 import { Slip27PaymentAccount } from '../src/payment-slip27';
+import { readPaymentSuccessor } from '../src/payment-successor';
+import { buildPaymentSuccessorQuote } from '../src/payment-successor-quote';
 import { SyscoinTransactionsCore } from '../src/transactions/syscoin-core';
 import { KeyringAccountType } from '../src/types';
 import { PsbtUtils } from '../src/utils/psbt';
@@ -116,6 +117,55 @@ test.each([
         ports,
         current
       );
+      const offline = {
+        deriveRegtestShrincsPaymentPublicKey:
+          ports.deriveRegtestShrincsPaymentPublicKey,
+      };
+      expect(
+        await verifySavedShrincsWindow(
+          source,
+          network,
+          page.descriptor,
+          offline,
+          current
+        )
+      ).toBe(true);
+      expect(
+        await verifySavedShrincsWindow(
+          source,
+          network,
+          page.descriptor.replace(page.change[0]!.root, 'ab'.repeat(32)),
+          offline,
+          current
+        )
+      ).toBe(false);
+      expect(
+        await verifySavedShrincsWindow(
+          source,
+          network,
+          page.descriptor.replace(page.receive[0]!.root, 'cd'.repeat(32)),
+          offline,
+          current
+        )
+      ).toBe(false);
+      expect(
+        await verifySavedShrincsWindow(
+          source,
+          network,
+          'invalid',
+          offline,
+          current
+        )
+      ).toBe(false);
+      await expect(
+        verifySavedShrincsWindow(
+          source,
+          { ...network, chainId: 31337 },
+          page.descriptor,
+          offline,
+          current
+        )
+      ).rejects.toThrow('supported Syscoin');
       expect(page.receive[0]!.address).toMatch(
         new RegExp('^' + currency + '1z')
       );
@@ -155,13 +205,19 @@ test.each([
           getOwnedAddress: async () => page.change[0]!.address,
           getPaymentWindows: async () => [page],
           getPublicPaymentFeeStatus: async () => feeStatus,
-          ...(quotePortEnabled && { paymentSuccessorQuote: {
-            minimumChangeSatoshis: 1000n,
-            freshNonce: () => '98'.repeat(16),
-            derive: (seed: Parameters<Parameters<typeof buildPaymentSuccessorQuote>[1]['derive']>[0]) =>
-              derivePaymentSuccessor(source, network, seed, ports, current),
-            retainPreview,
-          }}),
+          ...(quotePortEnabled && {
+            paymentSuccessorQuote: {
+              minimumChangeSatoshis: 1000n,
+              freshNonce: () => '98'.repeat(16),
+              derive: (
+                seed: Parameters<
+                  Parameters<typeof buildPaymentSuccessorQuote>[1]['derive']
+                >[0]
+              ) =>
+                derivePaymentSuccessor(source, network, seed, ports, current),
+              retainPreview,
+            },
+          }),
         }),
         () => ({
           accounts: {
@@ -246,16 +302,34 @@ test.each([
 
       // Exercise the actual ordinary SDK Send quote. Host-only enrollment
       // material is not threaded through transaction options or the UI quote.
-      const withChange = {...request, amount: '0.0007', receivingAddress: page.receive[0]!.address};
-      const base = await transactions.getEstimateSysTransactionFee(withChange, transport);
+      const withChange = {
+        ...request,
+        amount: '0.0007',
+        receivingAddress: page.receive[0]!.address,
+      };
+      const base = await transactions.getEstimateSysTransactionFee(
+        withChange,
+        transport
+      );
       quotePortEnabled = true;
-      const rotated = await transactions.getEstimateSysTransactionFee(withChange, transport);
+      const rotated = await transactions.getEstimateSysTransactionFee(
+        withChange,
+        transport
+      );
       expect(Math.round((rotated.fee - base.fee) * 1e8)).toBe(35);
       expect(rotated).not.toHaveProperty('successor');
       expect(retainPreview).toHaveBeenCalledTimes(1);
       const authenticated = PsbtUtils.fromPali(rotated.psbt, network);
-      const rotatedTx = Transaction.fromBuffer(authenticated.data.globalMap.unsignedTx.toBuffer());
-      expect(readPaymentSuccessor(rotatedTx, retainPreview.mock.calls[0]![0], genesisHash)?.nonce).toBe('98'.repeat(16));
+      const rotatedTx = Transaction.fromBuffer(
+        authenticated.data.globalMap.unsignedTx.toBuffer()
+      );
+      expect(
+        readPaymentSuccessor(
+          rotatedTx,
+          retainPreview.mock.calls[0]![0],
+          genesisHash
+        )?.nonce
+      ).toBe('98'.repeat(16));
       expect(sign).not.toHaveBeenCalled();
 
       const untouched = psbt.toHex();

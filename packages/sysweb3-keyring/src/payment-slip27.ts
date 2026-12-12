@@ -1,6 +1,10 @@
-import CryptoJS from 'crypto-js';
 import { encodeRegtestShrincsBackup } from '@sidhujag/sysweb3-sentry/p2mr';
-import { paymentSuccessorLabels, type PaymentSuccessorSeed } from './payment-successor';
+import CryptoJS from 'crypto-js';
+
+import {
+  paymentSuccessorLabels,
+  type PaymentSuccessorSeed,
+} from './payment-successor';
 
 export type PaymentKeyDerivation = 'slip27-shrincs-v1' | 'pali-development-v1';
 
@@ -101,7 +105,11 @@ export class Slip27PaymentAccount {
         leaf.words.fill(0);
         leaf = next;
       }
-      for (const [component, inputLabel] of ['sk_seed', 'sk_prf', 'pk_seed'].entries()) {
+      for (const [component, inputLabel] of [
+        'sk_seed',
+        'sk_prf',
+        'pk_seed',
+      ].entries()) {
         const input = childNode(leaf, inputLabel);
         try {
           for (let i = 0; i < 16; i++)

@@ -161,7 +161,7 @@ An enrolled owner's `pqOwnerRecord.commitment` is the raw 32-byte root.
 `keyVersion` tracks rotations and `derivationNonce` uses Core RPC display
 order. The update provides `pqOwnerOpening`, `pqOwnerCommitment` (the
 successor), and `pqOwnerDerivationNonce`. An automatic successor must match
-the locally derived key for that nonce and the next owner version. Every incumbent PQ owner authorization in TX82 and TX86 carries the P2MR leaf version before the opening. The supported version is `0xc2`. Initial enrollment records a root without an opening. A zero
+the locally derived key for that nonce and the next owner version. Every incumbent PQ owner authorization in TX82 and TX86 carries the P2MR leaf version before the opening. SLH-DSA uses `0xc2`. SHRINCS uses `0xc6`. On mainnet and testnet, pass the result of `readShrincsOwnerReleaseProfile(chainId, trustedCoreStatus)` as `context.shrincsOwnerReleaseProfile`. Resolve a fresh next-block status through the wallet before review and signing. The profile checks the release payment suite and owner activation for the same network. Initial enrollment records a root without an opening. A zero
 nonce is an explicit transfer. The voting state stores `pqVotingCommitment`.
 Funding a new collateral output or rolling one over requires the caller's
 independent `approvedCollateralScript` in trusted wallet context. When inspection returns

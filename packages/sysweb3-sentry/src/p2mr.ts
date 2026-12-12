@@ -4,6 +4,7 @@ import { bech32m } from '@scure/base';
 
 import {
   concat,
+  displayHash,
   equal,
   fail,
   fromHex,
@@ -45,6 +46,13 @@ type ShrincsReleaseProfile = Readonly<{
 
 export const SENTRY_SHRINCS_OWNER_CONTEXT = 'SYS_SENTRY_SHRINCS_OWNER_V1';
 export const SYSCOIN_REGTEST_GENESIS = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
+export function checkShrincsOwnerGenesis(genesisHash: string): void {
+  const genesis = genesisHash.toLowerCase();
+  if (genesis !== shrincsReleaseNetworks[57].genesisHash &&
+      genesis !== shrincsReleaseNetworks[5700].genesisHash)
+    fail('INVALID_NETWORK', 'Unknown Syscoin SHRINCS owner network');
+}
+
 export const PQ_FUNDING_LEAF_OFFSET = 2 + 4 + 32 + 32 + 4;
 export const PQ_FUNDING_VOTE_BYTES = PQ_FUNDING_LEAF_OFFSET + 1 + 32 + 7856;
 
@@ -93,8 +101,8 @@ export function sentryP2MRRoot(
     fail('INVALID_ROLE', 'Unknown P2MR authority role');
   const genesis = hashBytes(genesisHash, 'genesis hash');
   if (leafVersion === SENTRY_SHRINCS_OWNER_SUITE) {
-    if (role !== 'owner' || genesisHash.toLowerCase() !== SYSCOIN_REGTEST_GENESIS)
-      fail('INVALID_ROLE', 'This owner suite requires a Syscoin regtest owner');
+    if (role !== 'owner') fail('INVALID_ROLE', 'This suite requires a Sentry owner');
+    checkShrincsOwnerGenesis(genesisHash);
     const key = fromHex(publicKey, 'SHRINCS owner public key', 48);
     if (!nonzero(key)) fail('INVALID_KEY', 'Owner public key cannot be zero');
     return shrincsOwnerRootFromKey(genesis, key);
@@ -174,6 +182,13 @@ function openShrincsPayment(genesisHash: string, publicKey: string) {
   };
 }
 
+/** Compare exposed owner material against payment outputs on the review's network. */
+export function shrincsOwnerKeyPaysTo(genesisHash: string, publicKey: string, ...scripts: string[]): boolean {
+  checkShrincsOwnerGenesis(genesisHash);
+  const payment = openShrincsPayment(genesisHash, publicKey).scriptPubKey;
+  return scripts.some((script) => script.toLowerCase() === payment);
+}
+
 /** Opening for the opted-in Core regtest payment leaf. Genesis uses RPC order. */
 export function regtestShrincsPaymentOpening(genesisHash: string, publicKey: string) {
   if (genesisHash.toLowerCase() !== SYSCOIN_REGTEST_GENESIS)
@@ -211,6 +226,19 @@ export function readShrincsPaymentReleaseProfile(
     chainId, genesisHash: network.genesisHash, hrp: network.hrp,
     nextBlockHeight: blocks + 1,
   });
+}
+
+export type ShrincsOwnerReleaseProfile = ShrincsReleaseProfile & Readonly<{ shrincsOwnerActive: true }>;
+
+/** A wallet-owned next-block snapshot must enable both payment and owner authorization. */
+export function readShrincsOwnerReleaseProfile(
+  chainId: number,
+  status: unknown
+): ShrincsOwnerReleaseProfile | undefined {
+  const profile = readShrincsPaymentReleaseProfile(chainId, status);
+  if (!profile || (status as { p2mr: { shrincsOwnerActive?: unknown } }).p2mr.shrincsOwnerActive !== true)
+    return undefined;
+  return Object.freeze({ ...profile, shrincsOwnerActive: true });
 }
 
 /** Derive only a published release payment opening, not collateral or Bridge authorization. */
@@ -702,9 +730,10 @@ export async function deriveSentryOwnerKey(
       : new Uint8Array();
     const role = !path ? 'INITIAL' : path.keyVersion === 1 ? 'BOOTSTRAP' : 'SUCCESSOR';
     const profile = options ? 'SHRINCS' : 'SLH';
-    if (options && (options.scheme !== 'shrincs-sha256' ||
-        !equal(master.subarray(32), hashBytes(SYSCOIN_REGTEST_GENESIS))))
-      fail('INVALID_NETWORK', 'SHRINCS owner derivation requires a regtest master');
+    if (options) {
+      if (options.scheme !== 'shrincs-sha256') fail('INVALID_KEY', 'Unknown owner key scheme');
+      checkShrincsOwnerGenesis(displayHash(master.subarray(32)));
+    }
     const domain = 'SYS_OWNER_WALLET_' + role + '_' + profile + '_V1';
     seed = hmac(
       sha512,

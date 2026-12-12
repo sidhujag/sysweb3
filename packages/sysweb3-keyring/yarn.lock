@@ -376,10 +376,10 @@
     eth-chains "^1.0.0"
     ethers "^6.17.0"
 
-"@sidhujag/sysweb3-sentry@0.1.4":
-  version "0.1.4"
-  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-sentry/-/sysweb3-sentry-0.1.4.tgz#336b24a4ea1a4cd8376700c4b0c0af7c5fbe86e2"
-  integrity sha512-8kyvRabC2dkW+RHqnTXyhAhNoa77p1U5/7OwHIbuxYMET1qdq7SDP02SjB3+eeHky8u+XvvAK4mEWnIwYqWI5A==
+"@sidhujag/sysweb3-sentry@0.1.5":
+  version "0.1.5"
+  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-sentry/-/sysweb3-sentry-0.1.5.tgz#9684cf87a1e2671af3fbba9559ea1929a618c4b5"
+  integrity sha512-0/p1vCYb2+ERFikVxQGfPhXf5LT2SpFaSfyRHGutmkQBhU4eEZmo4F+JX+c9G1cOKUrVOm2bZcS3d87BUTcnGA==
   dependencies:
     "@noble/curves" "2.5.0"
     "@noble/hashes" "2.5.0"

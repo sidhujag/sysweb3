@@ -1,9 +1,3 @@
-import {
-  parsePaymentWindow,
-  validatePaymentRange,
-  type PaymentWindow,
-  type PaymentWindowRequest,
-} from './payment-window';
 import { INetworkType } from '@sidhujag/sysweb3-network';
 import { findUtxoCoinByRegistration } from '@sidhujag/sysweb3-network/cjs/coin-utils.js';
 import {
@@ -13,6 +7,7 @@ import {
   regtestShrincsPaymentOpening,
   readShrincsPaymentReleaseProfile,
   shrincsReleasePaymentOpening,
+  shrincsOwnerKeyPaysTo,
   generateP2MRPaymentBackup,
   p2mrPaymentBackupFromSeed,
   paymentP2MRBackupPublicKey,
@@ -25,11 +20,21 @@ import {
   signP2MRPaymentDigest,
 } from '@sidhujag/sysweb3-sentry/p2mr';
 import { getSentryRegistrationColdKeyCommitment } from '@sidhujag/sysweb3-sentry/registration';
-import { utils as syscoinUtils } from 'syscoinjs-lib';
 import { Psbt, Transaction } from 'bitcoinjs-lib';
 import { Buffer } from 'buffer';
+import { utils as syscoinUtils } from 'syscoinjs-lib';
+
+import {
+  readPaymentSuccessor,
+  type PaymentSuccessorSeed,
+} from './payment-successor';
+import {
+  parsePaymentWindow,
+  validatePaymentRange,
+  type PaymentWindow,
+  type PaymentWindowRequest,
+} from './payment-window';
 import { serializeWitness } from './utils/witness';
-import { readPaymentSuccessor, type PaymentSuccessorSeed } from './payment-successor';
 
 import type { INetwork } from '@sidhujag/sysweb3-network';
 
@@ -52,7 +57,11 @@ export function paymentP2MRNetwork(network: INetwork): {
   return { genesisHash: coin.hashGenesisBlock, hrp: coin.bech32Prefix };
 }
 
-export function paymentAddressForPublicKey(genesisHash: string, hrp: string, publicKey: string): string {
+export function paymentAddressForPublicKey(
+  genesisHash: string,
+  hrp: string,
+  publicKey: string
+): string {
   return sentryP2MRAddress(paymentP2MRRoot(genesisHash, publicKey), hrp);
 }
 
@@ -89,7 +98,11 @@ export async function signP2MRPaymentPsbt(
   const { genesisHash, hrp } = paymentP2MRNetwork(network);
   assertCurrent();
   const publicKey = paymentP2MRBackupPublicKey(encodedBackup);
-  const derivedAddress = paymentAddressForPublicKey(genesisHash, hrp, publicKey);
+  const derivedAddress = paymentAddressForPublicKey(
+    genesisHash,
+    hrp,
+    publicKey
+  );
   if (accountAddress !== derivedAddress)
     throw new Error('P2MR payment account does not match the selected network');
   const approvedScript = Buffer.from(
@@ -120,16 +133,29 @@ export async function signP2MRPaymentPsbt(
   }
 
   const leafHash = paymentP2MRLeafHash(genesisHash, publicKey);
-  return finalizePaymentInputs(psbt, unsigned, approvedScript, leafHash, assertCurrent, async (digest) => {
-    const opening = await signP2MRPaymentDigest(encodedBackup, genesisHash, digest, hrp,
-      signLocally && ((secret, hash) => {
-        assertCurrent();
-        return signLocally(secret, hash, assertCurrent);
-      }));
-    if (opening.address !== derivedAddress || opening.leafHash !== leafHash)
-      throw new Error('P2MR signer returned an unexpected payment key');
-    return opening.witness;
-  });
+  return finalizePaymentInputs(
+    psbt,
+    unsigned,
+    approvedScript,
+    leafHash,
+    assertCurrent,
+    async (digest) => {
+      const opening = await signP2MRPaymentDigest(
+        encodedBackup,
+        genesisHash,
+        digest,
+        hrp,
+        signLocally &&
+          ((secret, hash) => {
+            assertCurrent();
+            return signLocally(secret, hash, assertCurrent);
+          })
+      );
+      if (opening.address !== derivedAddress || opening.leafHash !== leafHash)
+        throw new Error('P2MR signer returned an unexpected payment key');
+      return opening.witness;
+    }
+  );
 }
 
 export interface RegtestShrincsPorts {
@@ -139,15 +165,32 @@ export interface RegtestShrincsPorts {
     network: INetwork,
     assertCurrent: () => void
   ) => Promise<unknown>;
-  requireRegtestShrincsPayment?: (network: INetwork, assertCurrent: () => void) => Promise<void>;
-  deriveRegtestShrincsPaymentPublicKey?: (seed: string, assertCurrent: () => void) => Promise<string>;
+  requireRegtestShrincsPayment?: (
+    network: INetwork,
+    assertCurrent: () => void
+  ) => Promise<void>;
+  deriveRegtestShrincsPaymentPublicKey?: (
+    seed: string,
+    assertCurrent: () => void
+  ) => Promise<string>;
   signRegtestShrincsPayment?: SignP2MRPayment;
+  signReservedPaymentSuccessor?: PaymentSuccessorSigning['signReserved'];
   signFreshRegtestShrincsPayment?: (
-    account: Readonly<{ id: number; address: string; publicKey: string; genesisHash: string }>,
+    account: Readonly<{
+      id: number;
+      address: string;
+      publicKey: string;
+      genesisHash: string;
+    }>,
     digest: string,
     assertCurrent: () => void
   ) => Promise<string | undefined>;
-  verifyRegtestShrincsPayment?: (publicKey: string, digest: string, signature: string, assertCurrent: () => void) => Promise<boolean>;
+  verifyRegtestShrincsPayment?: (
+    publicKey: string,
+    digest: string,
+    signature: string,
+    assertCurrent: () => void
+  ) => Promise<boolean>;
 }
 
 export type PaymentSuccessorOutput = Readonly<{
@@ -161,8 +204,17 @@ export type PaymentSuccessorOutput = Readonly<{
 /** The host owns the approved transaction, fresh chain observation and
  * non-portable durable reservation. This is not a dapp/PSBT option. */
 export type PaymentSuccessorSigning = Readonly<{
-  reserve(output: PaymentSuccessorOutput, digest: string, assertCurrent: () => void): Promise<0 | undefined>;
-  signReserved(secretKey: string, digest: string, assertCurrent: () => void): Promise<string>;
+  reserve(
+    output: PaymentSuccessorOutput,
+    digest: string,
+    assertCurrent: () => void
+  ): Promise<0 | undefined>;
+  signReserved(
+    secretKey: string,
+    digest: string,
+    expectedPublicKey: string,
+    assertCurrent: () => void
+  ): Promise<string>;
 }>;
 
 export function regtestPaymentNetwork(network: INetwork) {
@@ -197,11 +249,15 @@ export async function requireShrincsNetwork(
   return registration;
 }
 
-type ShrincsRegistration = Readonly<{
+export type ShrincsRegistration = Readonly<{
   genesisHash: string;
   hrp: string;
   open(publicKey: string): ReturnType<typeof regtestShrincsPaymentOpening>;
-  releaseStatus?: Readonly<{ chain: string; blocks: number; p2mr: Readonly<Record<string, unknown>> }>;
+  releaseStatus?: Readonly<{
+    chain: string;
+    blocks: number;
+    p2mr: Readonly<Record<string, unknown>>;
+  }>;
 }>;
 
 function regtestShrincsRegistration(network: INetwork): ShrincsRegistration {
@@ -239,10 +295,17 @@ export async function requirePublicShrincsPaymentNetwork(
   if (!ports.readPublicShrincsPaymentStatus)
     throw new Error('Public SHRINCS payment release capability is unavailable');
   const selected = paymentP2MRNetwork(network);
-  const raw = await ports.readPublicShrincsPaymentStatus(network, assertCurrent);
+  const raw = await ports.readPublicShrincsPaymentStatus(
+    network,
+    assertCurrent
+  );
   assertCurrent();
   const profile = readShrincsPaymentReleaseProfile(chainId, raw);
-  if (!profile || selected.genesisHash !== profile.genesisHash || selected.hrp !== profile.hrp)
+  if (
+    !profile ||
+    selected.genesisHash !== profile.genesisHash ||
+    selected.hrp !== profile.hrp
+  )
     throw new Error('SHRINCS payment release capability is unavailable');
   // Keep a canonical snapshot of the validated fields; don't pass a reference
   // to another caller's mutable response through async key derivation.
@@ -285,6 +348,20 @@ async function describeShrincsPayment(
   ports: RegtestShrincsPorts,
   assertCurrent: () => void
 ) {
+  const publicKey = await deriveShrincsPublicKey(backup, ports, assertCurrent);
+  const opening = registration.open(publicKey);
+  const address = sentryP2MRAddress(
+    opening.scriptPubKey.slice(4),
+    registration.hrp
+  );
+  return { publicKey, address, opening };
+}
+
+async function deriveShrincsPublicKey(
+  backup: string,
+  ports: Pick<RegtestShrincsPorts, 'deriveRegtestShrincsPaymentPublicKey'>,
+  assertCurrent: () => void
+) {
   assertCurrent();
   if (!ports.deriveRegtestShrincsPaymentPublicKey)
     throw new Error('SHRINCS key derivation unavailable');
@@ -297,12 +374,44 @@ async function describeShrincsPayment(
       assertCurrent
     );
     assertCurrent();
-    const opening = registration.open(publicKey);
-    const address = sentryP2MRAddress(opening.scriptPubKey.slice(4), registration.hrp);
-    return { publicKey, address, opening };
+    return publicKey;
   } finally {
     seed.fill(0);
   }
+}
+
+/** Compare each saved payment output against the phrase, without issuing addresses or reading activation. */
+export async function verifySavedShrincsWindow(
+  source: Exclude<PaymentSource, string>,
+  network: INetwork,
+  descriptor: string,
+  ports: Pick<RegtestShrincsPorts, 'deriveRegtestShrincsPaymentPublicKey'>,
+  assertCurrent: () => void
+): Promise<boolean> {
+  assertCurrent();
+  const { genesisHash, hrp } = paymentP2MRNetwork(network);
+  let page: PaymentWindow;
+  try {
+    page = parsePaymentWindow(descriptor, genesisHash, hrp);
+  } catch {
+    return false;
+  }
+  if (page.receive.length !== page.change.length) return false;
+  for (const [branch, children] of [
+    [0, page.receive],
+    [1, page.change],
+  ] as const) {
+    for (const { index, root } of children) {
+      const publicKey = await deriveShrincsPublicKey(
+        source.childBackup(branch, index),
+        ports,
+        assertCurrent
+      );
+      if (!shrincsOwnerKeyPaysTo(genesisHash, publicKey, '5220' + root))
+        return false;
+    }
+  }
+  return true;
 }
 
 export async function signRegtestShrincsPsbt(
@@ -341,7 +450,10 @@ async function signRegisteredShrincsPsbt(
   ports: RegtestShrincsPorts,
   assertCurrent: () => void,
   accountId?: number,
-  successor?: Readonly<{ outpoint: { txid: string; vout: number }; signing?: PaymentSuccessorSigning }>
+  successor?: Readonly<{
+    outpoint: { txid: string; vout: number };
+    signing?: PaymentSuccessorSigning;
+  }>
 ) {
   const snapshot = Buffer.from(psbt.toBuffer());
   const guard = () => {
@@ -390,20 +502,42 @@ async function signRegisteredShrincsPsbt(
         const input = unsigned.ins[inputIndex]!;
         const txid = Buffer.from(input.hash).reverse().toString('hex');
         const signing = successor?.signing;
-        const slot = signing && input.index === successor.outpoint.vout && txid === successor.outpoint.txid
-          ? await signing.reserve(Object.freeze({genesisHash, publicKey, txid, vout: input.index, script: opening.scriptPubKey}), digest, guard)
-          : undefined;
+        let slot: 0 | undefined;
+        if (
+          signing &&
+          input.index === successor.outpoint.vout &&
+          txid === successor.outpoint.txid
+        ) {
+          try {
+            slot = await signing.reserve(
+              Object.freeze({
+                genesisHash,
+                publicKey,
+                txid,
+                vout: input.index,
+                script: opening.scriptPubKey,
+              }),
+              digest,
+              guard
+            );
+          } catch {
+            guard(); // An unavailable grant can only fall back to stateless signing within the same operation.
+          }
+        }
         guard();
-        if (slot !== undefined && slot !== 0) throw new Error('Unexpected SHRINCS successor slot');
+        if (slot !== undefined && slot !== 0)
+          throw new Error('Unexpected SHRINCS successor slot');
         const seed = decodeRegtestShrincsBackup(backup);
         try {
-          signature = await (slot === 0 ? signing!.signReserved : sign)(
-            Buffer.from(seed.buffer, seed.byteOffset, seed.byteLength).toString(
-              'hex'
-            ),
-            digest,
-            guard
-          );
+          const key = Buffer.from(
+            seed.buffer,
+            seed.byteOffset,
+            seed.byteLength
+          ).toString('hex');
+          signature =
+            slot === 0
+              ? await signing!.signReserved(key, digest, publicKey, guard)
+              : await sign(key, digest, guard);
         } finally {
           seed.fill(0);
         }
@@ -510,7 +644,10 @@ async function finalizePaymentInputs(
       leafHash
     );
     assertCurrent();
-    const witness = await signDigest(Buffer.from(digest).toString('hex'), index);
+    const witness = await signDigest(
+      Buffer.from(digest).toString('hex'),
+      index
+    );
     assertCurrent();
     witnesses.set(
       index,
@@ -539,11 +676,171 @@ export async function derivePaymentSuccessor(
   ports: RegtestShrincsPorts,
   guard: () => void
 ) {
-  const registration = await requireShrincsPaymentWindowNetwork(network, source, ports, guard);
-  if (seed.genesis !== registration.genesisHash) throw new Error('SHRINCS successor network mismatch');
-  const { publicKey, address, opening } = await describeShrincsPayment(source.successorBackup(seed), registration, ports, guard);
+  const registration = await requireShrincsPaymentWindowNetwork(
+    network,
+    source,
+    ports,
+    guard
+  );
+  return deriveRegisteredPaymentSuccessor(
+    source,
+    registration,
+    seed,
+    ports,
+    guard
+  );
+}
+
+export async function deriveRegisteredPaymentSuccessor(
+  source: Exclude<PaymentSource, string>,
+  registration: ShrincsRegistration,
+  seed: PaymentSuccessorSeed,
+  ports: RegtestShrincsPorts,
+  guard: () => void
+) {
+  if (seed.genesis !== registration.genesisHash)
+    throw new Error('SHRINCS successor network mismatch');
+  const { publicKey, address, opening } = await describeShrincsPayment(
+    source.successorBackup(seed),
+    registration,
+    ports,
+    guard
+  );
   guard();
-  return Object.freeze({publicKey, address, script: opening.scriptPubKey});
+  return Object.freeze({ publicKey, address, script: opening.scriptPubKey });
+}
+
+type SuccessorOutpoint = Readonly<{ txid: string; vout: number }>;
+type SuccessorParentProof = Readonly<{ hex: string; vout: number }>;
+export type GetPaymentSuccessorOrigin = (
+  txid: string,
+  vout: number
+) => Promise<SuccessorParentProof | undefined>;
+export type RecoveredPaymentSuccessor = PaymentSuccessorOutput &
+  Readonly<{ address: string; value: string; origin?: SuccessorOutpoint }>;
+export type DiscoverCompactOutputs = (
+  derive: (
+    parentHex: string,
+    vout: number
+  ) => Promise<RecoveredPaymentSuccessor | undefined>,
+  guard: () => void
+) => Promise<
+  readonly Readonly<{
+    txid: string;
+    vout: number;
+    hex: string;
+    confirmations: number;
+    origin?: SuccessorParentProof;
+  }>[]
+>;
+
+function parseSuccessorParent(hex: string): Transaction {
+  if (
+    typeof hex !== 'string' ||
+    !hex.length ||
+    hex.length > 8000000 ||
+    hex.length & 1 ||
+    !/^[0-9a-f]+$/i.test(hex)
+  )
+    throw new Error('Invalid payment successor parent');
+  return Transaction.fromHex(hex);
+}
+
+/** A marker recovers the private path but never attests exclusive custody of its leaf. */
+export async function discoverPaymentSuccessors(
+  registration: ShrincsRegistration,
+  discover: DiscoverCompactOutputs,
+  guard: () => void,
+  deriveKey: (
+    seed: PaymentSuccessorSeed
+  ) => Promise<Readonly<{ publicKey: string; address: string; script: string }>>
+) {
+  const { genesisHash } = registration;
+  const verified = new Map<string, RecoveredPaymentSuccessor>();
+  let active = true;
+  const check = () => {
+    guard();
+    if (!active) throw new Error('Payment discovery ended');
+  };
+  const derive = async (
+    hex: string,
+    vout: number
+  ): Promise<RecoveredPaymentSuccessor | undefined> => {
+    check();
+    const parent = parseSuccessorParent(hex);
+    const txid = parent.getId();
+    const seed = readPaymentSuccessor(parent, { txid, vout }, genesisHash);
+    if (!seed) return;
+    const id = txid + ':' + vout;
+    if (verified.has(id)) return verified.get(id);
+    const { publicKey, address, script } = await deriveKey(seed);
+    check();
+    const output = parent.outs[vout]!;
+    if (script !== Buffer.from(output.script).toString('hex')) return;
+    const owned = Object.freeze({
+      txid,
+      vout,
+      genesisHash,
+      publicKey,
+      script,
+      address,
+      value: output.value.toString(),
+    });
+    verified.set(id, owned);
+    return owned;
+  };
+  try {
+    const rows = await discover(derive, check);
+    check();
+    const seen = new Set<string>();
+    const outputs: (RecoveredPaymentSuccessor & { confirmations: number })[] =
+      [];
+    for (const row of rows) {
+      const { txid, vout, hex, confirmations, origin } = row;
+      const id = txid + ':' + vout;
+      if (
+        !Number.isSafeInteger(confirmations) ||
+        confirmations < 0 ||
+        seen.has(id)
+      )
+        throw new Error('Invalid recovered payment successor');
+      const recovered = await derive(origin?.hex ?? hex, origin?.vout ?? vout);
+      if (!recovered) throw new Error('Invalid recovered payment successor');
+      let funding: RecoveredPaymentSuccessor = recovered;
+      if (origin) {
+        const parent = parseSuccessorParent(hex);
+        if (
+          parent.getId() !== txid ||
+          !Number.isSafeInteger(vout) ||
+          vout < 0 ||
+          vout >= parent.outs.length
+        )
+          throw new Error('Invalid payment funding outpoint');
+        const output = parent.outs[vout]!;
+        if (
+          output.value <= 0n ||
+          recovered.script !== Buffer.from(output.script).toString('hex')
+        )
+          throw new Error(
+            'Payment deposit does not match its recovered script'
+          );
+        funding = {
+          ...recovered,
+          txid,
+          vout,
+          value: output.value.toString(),
+          origin: { txid: recovered.txid, vout: recovered.vout },
+        };
+      } else if (recovered.txid !== txid || recovered.vout !== vout) {
+        throw new Error('Invalid recovered payment successor');
+      }
+      seen.add(id);
+      outputs.push({ ...funding, confirmations });
+    }
+    return outputs;
+  } finally {
+    active = false;
+  }
 }
 
 function paymentChild(
@@ -620,7 +917,8 @@ export async function signPaymentWindowPsbt(
   signSlh?: SignP2MRPayment,
   freshParentAccountId?: number,
   watchPages: readonly string[] = [],
-  successorSigning?: PaymentSuccessorSigning
+  successorSigning?: PaymentSuccessorSigning,
+  getSuccessorOrigin?: GetPaymentSuccessorOrigin
 ) {
   const shrincs =
     typeof backup !== 'string' || backup.startsWith('sysshrincsdev1:');
@@ -651,13 +949,19 @@ export async function signPaymentWindowPsbt(
     Buffer.from(working.data.globalMap.unsignedTx.toBuffer())
   );
   const extra: [0 | 1, { index: number; root: string; address: string }][] = [];
-  const possibleSuccessors: readonly [Transaction, {txid: string; vout: number}][] = tx.ins.map((input, index) => {
+  const possibleSuccessors: readonly [
+    Transaction,
+    { txid: string; vout: number }
+  ][] = tx.ins.map((input, index) => {
     const full = working.data.inputs[index]?.nonWitnessUtxo;
     if (!full) throw new Error('P2MR payment requires complete parents');
     const parent = Transaction.fromBuffer(Buffer.from(full));
-    if (!Buffer.from(parent.getHash()).equals(Buffer.from(input.hash)) || !parent.outs[input.index])
+    if (
+      !Buffer.from(parent.getHash()).equals(Buffer.from(input.hash)) ||
+      !parent.outs[input.index]
+    )
       throw new Error('P2MR payment parent mismatch');
-    return [parent, {txid: parent.getId(), vout: input.index}];
+    return [parent, { txid: parent.getId(), vout: input.index }];
   });
   const known = new Set(
     groups.flatMap(([, children]) => children.map((child) => child.root))
@@ -725,7 +1029,10 @@ export async function signPaymentWindowPsbt(
           child.address,
           ports,
           current,
-          network.chainId === 31337 && typeof backup === 'string' && branch === 0 && child.index === 0
+          network.chainId === 31337 &&
+            typeof backup === 'string' &&
+            branch === 0 &&
+            child.index === 0
             ? freshParentAccountId
             : undefined
         );
@@ -742,20 +1049,75 @@ export async function signPaymentWindowPsbt(
     }
   }
   if (registration && typeof backup !== 'string') {
-    for (const [parent, outpoint] of possibleSuccessors) {
-      const prevout = Buffer.from(parent.outs[outpoint.vout]!.script).toString('hex');
-      if (processed.has(prevout.slice(4))) continue;
+    const signFromMarker = async (
+      parent: Transaction,
+      outpoint: SuccessorOutpoint,
+      prevout: string,
+      original: boolean
+    ) => {
       const seed = readPaymentSuccessor(parent, outpoint, genesisHash);
-      if (!seed) continue;
+      if (
+        !seed ||
+        Buffer.from(parent.outs[outpoint.vout]!.script).toString('hex') !==
+          prevout
+      )
+        return false;
       current();
       const recovered = backup.successorBackup(seed);
-      const { address, opening } = await describeShrincsPayment(recovered, registration, ports, current);
+      const { address, opening } = await describeShrincsPayment(
+        recovered,
+        registration,
+        ports,
+        current
+      );
       current();
-      if (opening.scriptPubKey !== prevout) continue;
+      if (opening.scriptPubKey !== prevout) return false;
       processed.add(prevout.slice(4));
-      await signRegisteredShrincsPsbt(working, recovered, registration, address, ports, current, undefined,
-        {outpoint, signing: successorSigning});
+      await signRegisteredShrincsPsbt(
+        working,
+        recovered,
+        registration,
+        address,
+        ports,
+        current,
+        undefined,
+        original ? { outpoint, signing: successorSigning } : undefined
+      );
       signed = true;
+      return true;
+    };
+    // Process original outpoints first regardless of input order. Within each script group only
+    // that exact input can reserve a compact witness; additional deposits always sign stateless.
+    for (const [parent, outpoint] of possibleSuccessors) {
+      const prevout = Buffer.from(parent.outs[outpoint.vout]!.script).toString(
+        'hex'
+      );
+      if (!processed.has(prevout.slice(4)))
+        await signFromMarker(parent, outpoint, prevout, true);
+    }
+    if (getSuccessorOrigin) {
+      for (const [parent, outpoint] of possibleSuccessors) {
+        const prevout = Buffer.from(
+          parent.outs[outpoint.vout]!.script
+        ).toString('hex');
+        if (processed.has(prevout.slice(4))) continue;
+        current();
+        const proof = await getSuccessorOrigin(outpoint.txid, outpoint.vout);
+        current();
+        if (!proof) continue;
+        const origin = parseSuccessorParent(proof.hex);
+        if (
+          !(await signFromMarker(
+            origin,
+            { txid: origin.getId(), vout: proof.vout },
+            prevout,
+            false
+          ))
+        )
+          throw new Error(
+            'Payment deposit origin does not match its funding script'
+          );
+      }
     }
   }
   if (!signed) throw new Error('No owned payment input in watch window');
