@@ -271,6 +271,8 @@ export type SyscoinOwnedReadOptions = Readonly<{
   fetch: typeof globalThis.fetch;
   signal: AbortSignal;
   authorizeP2MRWatchPage?: (descriptor: string) => void;
+  /** Fresh status from the selected, wallet-owned Core or Blockbook endpoint. */
+  readShrincsPaymentStatus?: () => Promise<unknown>;
   getP2MRIssuedState?: () => Promise<{ receive: number; change: number }>;
   allocateUtxoAddress?: import('./utils/utxo-address-discovery').AllocateUtxoAddress;
 }>;

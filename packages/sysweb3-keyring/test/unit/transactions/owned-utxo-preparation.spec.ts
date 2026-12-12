@@ -1211,7 +1211,11 @@ it('quotes a regtest payment with an authenticated parent and the selected addre
   previous.addInput(Buffer.alloc(32, 1), 0);
   previous.addOutput(script, 100000n);
   const rawUrl = base + '/api/v2/tx/' + previous.getId();
-  const prepare = (raw: unknown, value = '100000') => {
+  const prepare = (
+    raw: unknown,
+    value = '100000',
+    readShrincsPaymentStatus?: () => Promise<unknown>
+  ) => {
     const read = owned((url) => {
       if (url === fundingRoute(address)) return Response.json([{
         txid: previous.getId(), vout: 0, address, value, confirmations: 6,
@@ -1221,8 +1225,11 @@ it('quotes a regtest payment with an authenticated parent and the selected addre
     });
     const quote = ring.syscoinTransaction.getEstimateSysTransactionFee({
       amount: '0.0004', receivingAddress: address, feeRate: 1e-8,
-      txOptions: { regtestShrincsPaymentAddress: receive },
-    }, read.options);
+      txOptions: {
+        regtestShrincsPaymentAddress: receive,
+        shrincsPayment: { status: {}, addresses: [receive] },
+      },
+    }, { ...read.options, readShrincsPaymentStatus });
     return { read, quote };
   };
   const builder = jest.spyOn(ring.syscoinTransaction as SyscoinTransactionsCore, 'createUnsignedPSBT');
@@ -1232,6 +1239,29 @@ it('quotes a regtest payment with an authenticated parent and the selected addre
   expect(psbt.data.inputs[0].finalScriptWitness).toBeUndefined();
   expect(builder.mock.calls[0][0].txOptions.regtestShrincsPaymentAddress).toBe(address);
   expect(success.read.calls).toEqual([fundingRoute(address), rawUrl]);
+  expect(builder.mock.calls[0][0].txOptions.shrincsPayment).toBeUndefined();
+
+  const status = {
+    chain: 'regtest', blocks: 9,
+    p2mr: {
+      genesisHash: '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194',
+      nextBlockHeight: 10, preparationActive: true, shrincsPaymentActive: true,
+      paymentSignatureSuite: 'shrincs-sha256-v1',
+    },
+  };
+  const readStatus = jest.fn(async () => status);
+  await prepare({ hex: previous.toHex() }, '100000', readStatus).quote;
+  expect(readStatus).toHaveBeenCalledTimes(1);
+  expect(builder.mock.calls[1][0].txOptions.shrincsPayment).toEqual({
+    status, addresses: [address],
+  });
+  expect(builder.mock.calls[1][0].txOptions.regtestShrincsPaymentAddress).toBeUndefined();
+  await expect(prepare({ hex: previous.toHex() }, '100000', async () => ({
+    ...status, p2mr: { ...status.p2mr, nextBlockHeight: 11 },
+  })).quote).rejects.toMatchObject({
+    message: expect.stringMatching(/mismatched SHRINCS payment profile/),
+  });
+
 
   const other = previous.clone();
   other.locktime = 1;
