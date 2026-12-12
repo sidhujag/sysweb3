@@ -1,4 +1,5 @@
 import type { PaymentWindow } from '../payment-window';
+import { buildPaymentSuccessorQuote } from '../payment-successor-quote';
 import type { IKeyringAccountState } from '../types';
 import {
   findUtxoCoinByRegistration,
@@ -354,6 +355,14 @@ type ReadOnlySigner = {
   getOwnedAddress?: GetUtxoAddress;
   getPaymentWindows?: () => Promise<PaymentWindow[]>;
   getPublicPaymentFeeStatus?: () => Promise<unknown>;
+  // Only an already scoped ordinary wallet Send host may expose this port.
+  // Never populate it from txOptions, PSBT metadata, or a site request.
+  paymentSuccessorQuote?: Readonly<{
+    minimumChangeSatoshis: bigint;
+    freshNonce: Parameters<typeof buildPaymentSuccessorQuote>[1]['freshNonce'];
+    derive: Parameters<typeof buildPaymentSuccessorQuote>[1]['derive'];
+    retainPreview: (preview: NonNullable<Awaited<ReturnType<typeof buildPaymentSuccessorQuote>>>['successor']) => void;
+  }>;
 };
 
 export class SyscoinTransactionsCore implements ISyscoinTransactions {
@@ -748,7 +757,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       getOwnedAddress: GetUtxoAddress;
       paymentUtxos?: ReturnType<typeof filterExcludedUtxos>;
     }
-  ): Promise<ISyscoinTransactionFeeQuote> => {
+  ): Promise<ISyscoinTransactionFeeQuote & { changeAddress?: string }> => {
     // Ensure RBF is enabled by default if not explicitly set
     const finalTxOptions = { rbf: true, ...txOptions };
     const {
@@ -877,7 +886,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
 
         if (excluded.size) assertNoExcludedInputs(result.psbt, excluded);
 
-        return result;
+        return { ...result, changeAddress };
       }
     } catch (error) {
       // Re-throw structured errors from syscoinjs-lib
@@ -1137,7 +1146,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       // Ensure RBF is enabled by default if not explicitly set
       const finalTxOptions = { rbf: true, ...txOptions };
       const preparation = this.captureOwnedRead(ownedRead);
-      const { main, getOwnedAddress, getPaymentWindows, getPublicPaymentFeeStatus } =
+      const { main, getOwnedAddress, getPaymentWindows, getPublicPaymentFeeStatus, paymentSuccessorQuote } =
         this.getReadOnlySigner(preparation.read);
       if (
         typeof getOwnedAddress !== 'function' ||
@@ -1230,6 +1239,28 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       if (publicHd || owned.account.paymentSuite === 'regtest-shrincs') {
         await attachRegtestPaymentParents(result.psbt, owned.read);
         owned.read.assertCurrent();
+      }
+      const genesis = publicStatus && (publicStatus as { p2mr?: { genesisHash?: unknown } }).p2mr?.genesisHash;
+      if (publicHd && paymentSuccessorQuote && typeof genesis === 'string' && result.changeAddress && !selectedToken && !isMax && !nativeSweep) {
+        const expanded = await buildPaymentSuccessorQuote(result.psbt, {
+          genesis,
+          network: main.network,
+          feeRateSatoshis: satPerByte,
+          minimumChangeSatoshis: paymentSuccessorQuote.minimumChangeSatoshis,
+          reviewedRecipientScript: syscoinjs.utils.bitcoinjs.address.toOutputScript(receivingAddress, main.network),
+          ownedOriginalChangeScript: syscoinjs.utils.bitcoinjs.address.toOutputScript(result.changeAddress, main.network),
+          freshNonce: paymentSuccessorQuote.freshNonce,
+          derive: paymentSuccessorQuote.derive,
+          assertCurrent: owned.read.assertCurrent,
+        });
+        owned.read.assertCurrent();
+        if (expanded) {
+          if (expanded.feeSatoshis > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('SYS fee exceeds wallet precision');
+          // Keep the fresh public key inside the wallet host, not the UI quote.
+          paymentSuccessorQuote.retainPreview(expanded.successor);
+          owned.read.assertCurrent();
+          return {fee: Number(expanded.feeSatoshis) / 1e8, psbt: PsbtUtils.toPali(expanded.psbt)};
+        }
       }
       const quote = {
         fee: result.fee / 1e8,

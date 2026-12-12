@@ -1,5 +1,6 @@
 import CryptoJS from 'crypto-js';
 import { encodeRegtestShrincsBackup } from '@sidhujag/sysweb3-sentry/p2mr';
+import { paymentSuccessorLabels, type PaymentSuccessorSeed } from './payment-successor';
 
 export type PaymentKeyDerivation = 'slip27-shrincs-v1' | 'pali-development-v1';
 
@@ -83,33 +84,37 @@ export class Slip27PaymentAccount {
 
   childBackup(branch: 0 | 1, index: number): string {
     if (branch !== 0 && branch !== 1) throw new Error('Invalid payment branch');
-    const label = integerLabel(index);
-    const chain = childNode(this.node, String(branch));
+    return this.backupFor([String(branch), integerLabel(index)]);
+  }
+
+  /** Restore can always derive this backup; it cannot authorize compact use. */
+  successorBackup(seed: PaymentSuccessorSeed): string {
+    return this.backupFor(paymentSuccessorLabels(seed));
+  }
+
+  private backupFor(labels: readonly string[]): string {
+    let leaf = childNode(this.node, labels[0]!);
     const seed = new Uint8Array(48);
     try {
-      const leaf = childNode(chain, label);
-      try {
-        for (const [component, inputLabel] of [
-          'sk_seed',
-          'sk_prf',
-          'pk_seed',
-        ].entries()) {
-          const input = childNode(leaf, inputLabel);
-          try {
-            for (let i = 0; i < 16; i++)
-              seed[16 * component + i] =
-                input.words[8 + (i >>> 2)] >>> (24 - 8 * (i % 4));
-          } finally {
-            input.words.fill(0);
-          }
-        }
-        return encodeRegtestShrincsBackup(seed);
-      } finally {
+      for (const label of labels.slice(1)) {
+        const next = childNode(leaf, label);
         leaf.words.fill(0);
+        leaf = next;
       }
+      for (const [component, inputLabel] of ['sk_seed', 'sk_prf', 'pk_seed'].entries()) {
+        const input = childNode(leaf, inputLabel);
+        try {
+          for (let i = 0; i < 16; i++)
+            seed[16 * component + i] =
+              input.words[8 + (i >>> 2)] >>> (24 - 8 * (i % 4));
+        } finally {
+          input.words.fill(0);
+        }
+      }
+      return encodeRegtestShrincsBackup(seed);
     } finally {
       seed.fill(0);
-      chain.words.fill(0);
+      leaf.words.fill(0);
     }
   }
 

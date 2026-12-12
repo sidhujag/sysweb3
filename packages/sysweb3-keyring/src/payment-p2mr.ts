@@ -29,6 +29,7 @@ import { utils as syscoinUtils } from 'syscoinjs-lib';
 import { Psbt, Transaction } from 'bitcoinjs-lib';
 import { Buffer } from 'buffer';
 import { serializeWitness } from './utils/witness';
+import { readPaymentSuccessor, type PaymentSuccessorSeed } from './payment-successor';
 
 import type { INetwork } from '@sidhujag/sysweb3-network';
 
@@ -148,6 +149,21 @@ export interface RegtestShrincsPorts {
   ) => Promise<string | undefined>;
   verifyRegtestShrincsPayment?: (publicKey: string, digest: string, signature: string, assertCurrent: () => void) => Promise<boolean>;
 }
+
+export type PaymentSuccessorOutput = Readonly<{
+  genesisHash: string;
+  publicKey: string;
+  txid: string;
+  vout: number;
+  script: string;
+}>;
+
+/** The host owns the approved transaction, fresh chain observation and
+ * non-portable durable reservation. This is not a dapp/PSBT option. */
+export type PaymentSuccessorSigning = Readonly<{
+  reserve(output: PaymentSuccessorOutput, digest: string, assertCurrent: () => void): Promise<0 | undefined>;
+  signReserved(secretKey: string, digest: string, assertCurrent: () => void): Promise<string>;
+}>;
 
 export function regtestPaymentNetwork(network: INetwork) {
   if (
@@ -324,7 +340,8 @@ async function signRegisteredShrincsPsbt(
   address: string,
   ports: RegtestShrincsPorts,
   assertCurrent: () => void,
-  accountId?: number
+  accountId?: number,
+  successor?: Readonly<{ outpoint: { txid: string; vout: number }; signing?: PaymentSuccessorSigning }>
 ) {
   const snapshot = Buffer.from(psbt.toBuffer());
   const guard = () => {
@@ -363,16 +380,24 @@ async function signRegisteredShrincsPsbt(
     Buffer.from(opening.scriptPubKey, 'hex'),
     opening.leafHash,
     guard,
-    async (digest) => {
+    async (digest, inputIndex) => {
       // Only a live enrollment host can reserve a short leaf. Restores share the portable key.
       let signature =
         account &&
         (await ports.signFreshRegtestShrincsPayment?.(account, digest, guard));
       guard();
       if (signature === undefined) {
+        const input = unsigned.ins[inputIndex]!;
+        const txid = Buffer.from(input.hash).reverse().toString('hex');
+        const signing = successor?.signing;
+        const slot = signing && input.index === successor.outpoint.vout && txid === successor.outpoint.txid
+          ? await signing.reserve(Object.freeze({genesisHash, publicKey, txid, vout: input.index, script: opening.scriptPubKey}), digest, guard)
+          : undefined;
+        guard();
+        if (slot !== undefined && slot !== 0) throw new Error('Unexpected SHRINCS successor slot');
         const seed = decodeRegtestShrincsBackup(backup);
         try {
-          signature = await sign(
+          signature = await (slot === 0 ? signing!.signReserved : sign)(
             Buffer.from(seed.buffer, seed.byteOffset, seed.byteLength).toString(
               'hex'
             ),
@@ -382,8 +407,12 @@ async function signRegisteredShrincsPsbt(
         } finally {
           seed.fill(0);
         }
-        if (signature.length !== 11554 || !/^ff[0-9a-f]+$/i.test(signature))
+        if (slot === 0) {
+          if (!/^fe[0-9a-f]{1094}$/i.test(signature))
+            throw new Error('Expected a slot-zero SHRINCS successor signature');
+        } else if (!/^ff[0-9a-f]{11552}$/i.test(signature)) {
           throw new Error('Expected a stateless SHRINCS payment signature');
+        }
       } else {
         const depth = 255 - Number.parseInt(signature.slice(0, 2), 16);
         const expectedBytes = depth === 0 ? 5777 : 532 + 16 * depth;
@@ -411,7 +440,7 @@ async function finalizePaymentInputs(
   approvedScript: Buffer,
   leafHashHex: string,
   assertCurrent: () => void,
-  signDigest: (digest: string) => Promise<string[]>,
+  signDigest: (digest: string, inputIndex: number) => Promise<string[]>,
   nativeOnly = false
 ): Promise<Psbt> {
   const prevouts = psbt.data.inputs.map((input, index) => {
@@ -481,7 +510,7 @@ async function finalizePaymentInputs(
       leafHash
     );
     assertCurrent();
-    const witness = await signDigest(Buffer.from(digest).toString('hex'));
+    const witness = await signDigest(Buffer.from(digest).toString('hex'), index);
     assertCurrent();
     witnesses.set(
       index,
@@ -501,6 +530,21 @@ async function finalizePaymentInputs(
 export type PaymentSource =
   | string
   | import('./payment-slip27').Slip27PaymentAccount;
+
+/** Derive payment-only public change material without granting any slot. */
+export async function derivePaymentSuccessor(
+  source: Exclude<PaymentSource, string>,
+  network: INetwork,
+  seed: PaymentSuccessorSeed,
+  ports: RegtestShrincsPorts,
+  guard: () => void
+) {
+  const registration = await requireShrincsPaymentWindowNetwork(network, source, ports, guard);
+  if (seed.genesis !== registration.genesisHash) throw new Error('SHRINCS successor network mismatch');
+  const { publicKey, address, opening } = await describeShrincsPayment(source.successorBackup(seed), registration, ports, guard);
+  guard();
+  return Object.freeze({publicKey, address, script: opening.scriptPubKey});
+}
 
 function paymentChild(
   source: PaymentSource,
@@ -575,7 +619,8 @@ export async function signPaymentWindowPsbt(
   guard: () => void,
   signSlh?: SignP2MRPayment,
   freshParentAccountId?: number,
-  watchPages: readonly string[] = []
+  watchPages: readonly string[] = [],
+  successorSigning?: PaymentSuccessorSigning
 ) {
   const shrincs =
     typeof backup !== 'string' || backup.startsWith('sysshrincsdev1:');
@@ -606,6 +651,14 @@ export async function signPaymentWindowPsbt(
     Buffer.from(working.data.globalMap.unsignedTx.toBuffer())
   );
   const extra: [0 | 1, { index: number; root: string; address: string }][] = [];
+  const possibleSuccessors: readonly [Transaction, {txid: string; vout: number}][] = tx.ins.map((input, index) => {
+    const full = working.data.inputs[index]?.nonWitnessUtxo;
+    if (!full) throw new Error('P2MR payment requires complete parents');
+    const parent = Transaction.fromBuffer(Buffer.from(full));
+    if (!Buffer.from(parent.getHash()).equals(Buffer.from(input.hash)) || !parent.outs[input.index])
+      throw new Error('P2MR payment parent mismatch');
+    return [parent, {txid: parent.getId(), vout: input.index}];
+  });
   const known = new Set(
     groups.flatMap(([, children]) => children.map((child) => child.root))
   );
@@ -685,6 +738,23 @@ export async function signPaymentWindowPsbt(
           signSlh,
           current
         );
+      signed = true;
+    }
+  }
+  if (registration && typeof backup !== 'string') {
+    for (const [parent, outpoint] of possibleSuccessors) {
+      const prevout = Buffer.from(parent.outs[outpoint.vout]!.script).toString('hex');
+      if (processed.has(prevout.slice(4))) continue;
+      const seed = readPaymentSuccessor(parent, outpoint, genesisHash);
+      if (!seed) continue;
+      current();
+      const recovered = backup.successorBackup(seed);
+      const { address, opening } = await describeShrincsPayment(recovered, registration, ports, current);
+      current();
+      if (opening.scriptPubKey !== prevout) continue;
+      processed.add(prevout.slice(4));
+      await signRegisteredShrincsPsbt(working, recovered, registration, address, ports, current, undefined,
+        {outpoint, signing: successorSigning});
       signed = true;
     }
   }
