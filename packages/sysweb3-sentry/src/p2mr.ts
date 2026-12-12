@@ -97,9 +97,7 @@ export function sentryP2MRRoot(
       fail('INVALID_ROLE', 'This owner suite requires a Syscoin regtest owner');
     const key = fromHex(publicKey, 'SHRINCS owner public key', 48);
     if (!nonzero(key)) fail('INVALID_KEY', 'Owner public key cannot be zero');
-    const commitment = taggedHash('Syscoin/SHRINCS/OwnerAuthority/v1', genesis, key);
-    const script = concat(Uint8Array.of(0x51), vector(genesis), vector(commitment), Uint8Array.of(0xac));
-    return rootWithSibling(taggedHash('TapLeaf', Uint8Array.of(0xc4), vector(script)));
+    return shrincsOwnerRootFromKey(genesis, key);
   }
   const commitment = slhKeyCommitment(genesis, role, publicKey);
   return authorityRoot(genesis, role, commitment, leafVersion);
@@ -399,6 +397,130 @@ function scriptRoot(script: Uint8Array, leafVersion: number): string {
 function rootWithSibling(leaf: Uint8Array): string {
   const ordered = hex(leaf) < hex(sibling) ? [leaf, sibling] : [sibling, leaf];
   return hex(taggedHash('TapBranch', ...ordered));
+}
+
+// Canonical candidate openings from Core #640. This codec contains no
+// activation, signature verification, fee selection or key import policy.
+type ShrincsSentryOpening = Readonly<{
+  root: string;
+  leafScript: string;
+  controlBlock: string;
+}>;
+
+function shrincsSentryRoleLeaf(
+  ...args: [role: 0x51 | 0x52, genesis: Uint8Array, commitment: Uint8Array] |
+    [role: 0x54, genesis: Uint8Array, commitment: Uint8Array, owner: Uint8Array]
+): Uint8Array {
+  const [role, genesis, commitment] = args;
+  return concat(
+    Uint8Array.of(role),
+    vector(genesis),
+    vector(commitment),
+    ...(role === 0x54 ? [vector(args[3])] : []),
+    Uint8Array.of(0xac)
+  );
+}
+function shrincsSentryRoleRoot(leaf: Uint8Array): string {
+  return rootWithSibling(taggedHash('TapLeaf', Uint8Array.of(SHRINCS_PAYMENT_LEAF_VERSION), vector(leaf)));
+}
+
+function shrincsSentryRoleOpening(leaf: Uint8Array): ShrincsSentryOpening {
+  return Object.freeze({
+    root: shrincsSentryRoleRoot(leaf),
+    leafScript: hex(leaf),
+    controlBlock: hex(concat(Uint8Array.of(SHRINCS_PAYMENT_LEAF_VERSION | 1), sibling)),
+  });
+}
+
+function shrincsOwnerRootFromKey(genesis: Uint8Array, key: Uint8Array): string {
+  const commitment = taggedHash('Syscoin/SHRINCS/OwnerAuthority/v1', genesis, key);
+  return shrincsSentryRoleRoot(shrincsSentryRoleLeaf(0x51, genesis, commitment));
+}
+
+function shrincsSentryOpeningKey(publicKey: string): Uint8Array {
+  const key = fromHex(publicKey, 'SHRINCS public key', 48);
+  if (!nonzero(key)) fail('INVALID_KEY', 'SHRINCS public key cannot be zero');
+  return key;
+}
+
+function shrincsColdCommitment(genesis: Uint8Array, key: Uint8Array): Uint8Array {
+  return taggedHash('Syscoin/P2MR/SHRINCS/ColdCollateralKey/v1', genesis, key);
+}
+
+/** genesisHash is RPC display order; the result is raw commitment bytes,
+ * not a display-order uint256, and not the outpoint or witness program. */
+export function shrincsColdCollateralKeyCommitment(genesisHash: string, coldPublicKey: string): string {
+  const genesis = hashBytes(genesisHash, 'genesis hash');
+  return hex(shrincsColdCommitment(genesis, shrincsSentryOpeningKey(coldPublicKey)));
+}
+
+/** Commitment and owner root are raw bytes. A commitment-only caller cannot
+ * prove that the concealed cold and bootstrap owner public keys differ. */
+export function shrincsBoundCollateralRootFromCommitment(
+  genesisHash: string, coldCommitment: string, bootstrapOwnerRoot: string
+): string {
+  const genesis = hashBytes(genesisHash, 'genesis hash');
+  const cold = fromHex(coldCommitment, 'cold collateral commitment', 32);
+  const owner = fromHex(bootstrapOwnerRoot, 'bootstrap owner root', 32);
+  if (!nonzero(cold) || !nonzero(owner))
+    fail('INVALID_KEY', 'Bound collateral requires nonzero cold and bootstrap owner commitments');
+  return shrincsSentryRoleRoot(shrincsSentryRoleLeaf(0x54, genesis, cold, owner));
+}
+
+export function shrincsVotingOpening(genesisHash: string, voterPublicKey: string): ShrincsSentryOpening {
+  const genesis = hashBytes(genesisHash, 'genesis hash');
+  const key = shrincsSentryOpeningKey(voterPublicKey);
+  const commitment = taggedHash('Syscoin/SHRINCS/VotingAuthority/v1', genesis, key);
+  return shrincsSentryRoleOpening(shrincsSentryRoleLeaf(0x52, genesis, commitment));
+}
+
+export function shrincsBoundCollateralOpening(
+  genesisHash: string, bootstrapOwnerRoot: string, coldPublicKey: string
+): ShrincsSentryOpening {
+  const genesis = hashBytes(genesisHash, 'genesis hash');
+  const coldKey = shrincsSentryOpeningKey(coldPublicKey);
+  const owner = fromHex(bootstrapOwnerRoot, 'bootstrap owner root', 32);
+  if (!nonzero(owner)) fail('INVALID_KEY', 'Bootstrap owner root cannot be zero');
+  if (shrincsOwnerRootFromKey(genesis, coldKey) === hex(owner))
+    fail('KEY_REUSE', 'Cold collateral cannot share the bootstrap owner key');
+  const commitment = shrincsColdCommitment(genesis, coldKey);
+  if (!nonzero(commitment)) fail('INVALID_KEY', 'Cold collateral commitment cannot be zero');
+  return shrincsSentryRoleOpening(shrincsSentryRoleLeaf(0x54, genesis, commitment, owner));
+}
+
+/** Authenticate the opening against a root obtained from trusted Sentry
+ * registration context. This checks canonical bytes, never signatures. */
+export function checkShrincsVotingOpening(
+  genesisHash: string, votingRoot: string, leaf: string, control: string, voterPublicKey: string
+): boolean {
+  try {
+    const root = fromHex(votingRoot, 'registered voting root', 32, 32);
+    const leafScript = fromHex(leaf, 'voting leaf', 68, 68);
+    const controlBlock = fromHex(control, 'voting control block', 33, 33);
+    const expected = shrincsVotingOpening(genesisHash, voterPublicKey);
+    return nonzero(root) && expected.root === hex(root) &&
+      expected.leafScript === hex(leafScript) && expected.controlBlock === hex(controlBlock);
+  } catch {
+    return false;
+  }
+}
+
+/** Authenticate against the exact prevout script and its registered bootstrap
+ * owner root. Never use the displayed address or a claimed root as authority. */
+export function checkShrincsBoundCollateralOpening(
+  genesisHash: string, collateralScriptPubKey: string, bootstrapOwnerRoot: string,
+  leaf: string, control: string, coldPublicKey: string
+): boolean {
+  try {
+    const prevout = fromHex(collateralScriptPubKey, 'collateral scriptPubKey', 34, 34);
+    const leafScript = fromHex(leaf, 'bound collateral leaf', 101, 101);
+    const controlBlock = fromHex(control, 'bound collateral control block', 33, 33);
+    const expected = shrincsBoundCollateralOpening(genesisHash, bootstrapOwnerRoot, coldPublicKey);
+    return nonzero(prevout.subarray(2)) && '5220' + expected.root === hex(prevout) &&
+      expected.leafScript === hex(leafScript) && expected.controlBlock === hex(controlBlock);
+  } catch {
+    return false;
+  }
 }
 
 export function sentryCollateralRootFromCommitment(
