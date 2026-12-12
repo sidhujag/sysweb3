@@ -85,6 +85,11 @@ jobs:
           node test/software-entry-runtime.cjs
           node test/browser-device-unlock-runtime.cjs
           node test/public-buffer-runtime.cjs
+      - name: Validate public SHRINCS fee quotes and signatures with the real SDK
+        working-directory: packages/sysweb3-keyring
+        timeout-minutes: 3
+        run: |
+          NODE_ENV=test node ../../node_modules/jest/bin/jest.js --config jest.public-shrincs.config.js --runInBand --silent
       - name: Validate hardware transport and signing regressions
         working-directory: packages/sysweb3-keyring
         timeout-minutes: 10
@@ -122,7 +127,10 @@ jobs:
             test/unit/utils/watch-descriptor.spec.ts
 
       - name: Pack reviewed SDKs for downstream PR checks
-        if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/p2mr-payment-keyring'
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          (github.head_ref == 'codex/p2mr-payment-keyring' ||
+           github.head_ref == 'codex/v1-public-shrincs-mnemonic-payments')
         working-directory: packages/sysweb3-keyring
         env:
           REVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -131,7 +139,10 @@ jobs:
           node ../../scripts/package/copy.js
           npm pack ./dist --pack-destination "$RUNNER_TEMP"
       - name: Make the source-test packages available to Pali
-        if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/p2mr-payment-keyring'
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          (github.head_ref == 'codex/p2mr-payment-keyring' ||
+           github.head_ref == 'codex/v1-public-shrincs-mnemonic-payments')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: reviewed-sdk-${{ github.event.pull_request.head.sha }}

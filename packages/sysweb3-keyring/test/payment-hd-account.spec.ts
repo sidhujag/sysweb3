@@ -12,7 +12,8 @@ function make(
   network: any,
   active: { value: boolean },
   secretLifetime: 'session' | 'operation' = 'session',
-  records = new Map()
+  records = new Map(),
+  readPublicShrincsPaymentStatus?: () => Promise<unknown>
 ) {
   const state: any = {
     activeAccount: { type: KeyringAccountType.HDAccount, id: 0 },
@@ -42,6 +43,7 @@ function make(
   const ring = new SoftwareKeyring(createKeyringHost(store), {
     captureEvmSubmission: null,
     secretLifetime,
+    readPublicShrincsPaymentStatus,
     requireRegtestShrincsPayment: async () => {
       if (!active.value) throw Error('offline');
     },
@@ -388,4 +390,66 @@ test('final discovery page covers the remaining children and stops at exhaustion
   assert.deepEqual(last, { receiveStart: start, changeStart: start, count: 8 });
   assert.equal(last.receiveStart + last.count - 1, limit - 1);
   assert.equal(nextPaymentDiscoveryPage(start + last.count, limit - 1 + 20), undefined);
+});
+
+
+test('public mnemonic activation needs exact release rules and recovers the same addresses', async () => {
+  const network = {
+    kind: INetworkType.Syscoin,
+    currency: 'sys',
+    label: 'Syscoin',
+    chainId: 57,
+    slip44: 57,
+    url: 'https://fixture.invalid',
+  };
+  let status: unknown = {
+    chain: 'main',
+    blocks: 7,
+    p2mr: { preparationActive: true },
+  };
+  const { ring, state } = make(network, { value: false }, 'session', new Map(), async () => status);
+  try {
+    const account = await ring.initializeWalletSecurely(seed, 'synthetic password 12345');
+    state.accounts.HDAccount[0] = account;
+    assert.equal(account.address, '');
+    await assert.rejects(ring.activateP2MRPaymentAccount(), /release capability/);
+    assert.equal(state.accounts.HDAccount[0], account);
+    status = {
+      chain: 'main',
+      blocks: 7,
+      p2mr: {
+        genesisHash: '0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab',
+        nextBlockHeight: 8,
+        preparationActive: true,
+        shrincsPaymentActive: true,
+        paymentSignatureSuite: 'shrincs-sha256-v1',
+      },
+    };
+    const active = await ring.activateP2MRPaymentAccount();
+    state.accounts.HDAccount[0] = active;
+    assert.equal(active.paymentProfile, 'p2mr-hd-v1');
+    assert.match(active.address, /^sys1z/);
+    assert.match(active.xpub, /^p2mrw1:/);
+    assert.equal(active.xprv, '');
+    let previous: { receivingIndex: number; changeIndex: number } = { receivingIndex: 1, changeIndex: 0 };
+    const read = {
+      fetch: async () => { throw Error('unexpected network'); },
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+      allocateUtxoAddress: async (select) => {
+        const { issued, state: next } = select(previous);
+        previous = { receivingIndex: next.receivingIndex, changeIndex: next.changeIndex };
+        return issued;
+      },
+    };
+    const page = await ring.deriveP2MRPaymentWindow({ receiveStart: 0, changeStart: 0, count: 20 });
+    assert.equal(active.xpub, page.descriptor);
+    assert.equal(await ring.updateReceivingAddress(read), page.receive[1]!.address);
+    assert.equal(await ring.getNewChangeAddress(read), page.change[0]!.address);
+    status = undefined;
+    await assert.rejects(ring.getNewChangeAddress(read), /release capability/);
+    assert.deepEqual(previous, { receivingIndex: 2, changeIndex: 1 });
+  } finally {
+    await ring.destroy();
+  }
 });
