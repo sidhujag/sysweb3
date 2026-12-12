@@ -489,7 +489,8 @@ export async function signPaymentWindowPsbt(
   );
   const roots = new Set(
     tx.ins.map((input, i) => {
-      const full = working.data.inputs[i]?.nonWitnessUtxo;
+      const data = working.data.inputs[i];
+      const full = data?.nonWitnessUtxo;
       if (!full) throw new Error('P2MR payment requires complete parents');
       const prev = Transaction.fromBuffer(Buffer.from(full));
       if (
@@ -497,13 +498,14 @@ export async function signPaymentWindowPsbt(
         !prev.outs[input.index]
       )
         throw new Error('P2MR payment parent mismatch');
+      if (data.finalScriptSig || data.finalScriptWitness) return;
       const script = Buffer.from(prev.outs[input.index]!.script).toString(
         'hex'
       );
       const root = script.slice(4);
       if (script.startsWith('5220') && root.length === 64 && !known.has(root)) {
         const hints =
-          working.data.inputs[i]!.unknownKeyVals?.filter(
+          data.unknownKeyVals?.filter(
             (kv) => Buffer.from(kv.key).toString() === 'path'
           ) ?? [];
         if (hints.length > 1) throw new Error('Ambiguous P2MR input path');
