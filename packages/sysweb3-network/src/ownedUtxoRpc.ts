@@ -252,10 +252,13 @@ async function readIdentity(
   if (!isBackendChainToken(chain)) throw new Error(INVALID);
   const reportedNetwork = field(blockbook, 'network');
   const reportedCoin = field(blockbook, 'coin');
-  const network =
+  const networkToken =
     reportedNetwork === undefined ? undefined : statusName(reportedNetwork);
   const name =
     reportedCoin === undefined ? undefined : statusName(reportedCoin);
+  // Syscoin Blockbook regtest reports its chain name instead of the coin ticker.
+  const network = chain === 'regtest' && name === 'syscoin regtest' && networkToken === 'regtest'
+    ? 'rsys' : networkToken;
   const matches = matchStatus(identities, selected, network, name);
 
   const genesisResponse = await read('/api/v2/block-index/0');

@@ -84,10 +84,12 @@ async function fixture() {
   const ring = new SoftwareKeyring(host, { captureEvmSubmission: null });
   rings.push(ring);
   ring.setVaultStateGetter(() => state);
-  const account = await ring.initializeWalletSecurely(
+  await ring.initializeWalletSecurely(
     mnemonic,
     'synthetic test password'
   );
+  // These archived testnet payments exercise an existing BIP84 account.
+  const account = await ring.deriveLegacySyscoinHDAccount(0);
   state.accounts.HDAccount[0] = account;
   return { ring, state, account, host };
 }
@@ -1191,4 +1193,56 @@ it('passes an explicitly selected 7 sat/vbyte rate unchanged to the shared build
   );
   expect(builder.mock.calls[0][0].feeRateBN.toString()).toBe('7');
   expect(read.calls).not.toContain(feeUrl);
+});
+
+it('quotes a regtest payment with an authenticated parent and the selected address as its fee hint', async () => {
+  const { ring, state } = await fixture();
+  Object.assign(state.activeNetwork, {
+    chainId: 31337, label: 'Syscoin Regtest', currency: 'rsys', utxoBackendChain: 'regtest',
+  });
+  const params = getNetworkConfig(1, 'rsys').networks.testnet;
+  const script = Buffer.from('5220' + '21'.repeat(32), 'hex');
+  const address = bitcoin.address.fromOutputScript(script, params);
+  state.activeAccount.type = imported;
+  state.accounts.Imported[0] = {
+    id: 0, address, xpub: address, paymentSuite: 'regtest-shrincs',
+  };
+  const previous = new bitcoin.Transaction();
+  previous.addInput(Buffer.alloc(32, 1), 0);
+  previous.addOutput(script, 100000n);
+  const rawUrl = base + '/api/v2/tx/' + previous.getId();
+  const prepare = (raw: unknown, value = '100000') => {
+    const read = owned((url) => {
+      if (url === fundingRoute(address)) return Response.json([{
+        txid: previous.getId(), vout: 0, address, value, confirmations: 6,
+      }]);
+      if (url === rawUrl) return Response.json(raw);
+      throw new Error('Unexpected route');
+    });
+    const quote = ring.syscoinTransaction.getEstimateSysTransactionFee({
+      amount: '0.0004', receivingAddress: address, feeRate: 1e-8,
+      txOptions: { regtestShrincsPaymentAddress: receive },
+    }, read.options);
+    return { read, quote };
+  };
+  const builder = jest.spyOn(ring.syscoinTransaction as SyscoinTransactionsCore, 'createUnsignedPSBT');
+  const success = prepare({ hex: previous.toHex() });
+  const psbt = PsbtUtils.fromPali((await success.quote).psbt, state.activeNetwork);
+  expect(Buffer.from(psbt.data.inputs[0].nonWitnessUtxo)).toEqual(Buffer.from(previous.toBuffer()));
+  expect(psbt.data.inputs[0].finalScriptWitness).toBeUndefined();
+  expect(builder.mock.calls[0][0].txOptions.regtestShrincsPaymentAddress).toBe(address);
+  expect(success.read.calls).toEqual([fundingRoute(address), rawUrl]);
+
+  const other = previous.clone();
+  other.locktime = 1;
+  await expect(prepare({ hex: other.toHex() }).quote).rejects.toMatchObject({
+    message: expect.stringMatching(/conflicts with its parent/),
+  });
+  await expect(prepare({ hex: previous.toHex() }, '100001').quote).rejects.toMatchObject({
+    message: expect.stringMatching(/conflicts with its parent/),
+  });
+  await expect(prepare({}).quote).rejects.toMatchObject({
+    message: expect.stringMatching(/Missing complete P2MR parent/),
+  });
+  expect(globalThis.fetch).not.toHaveBeenCalled();
 });

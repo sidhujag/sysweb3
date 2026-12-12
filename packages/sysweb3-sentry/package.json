@@ -9,8 +9,10 @@
   "typesVersions": {
     "*": {
       "classical-public-key": ["dist/classical-public-key.d.ts"],
+      "shrincs-worker-bytes": ["dist/shrincs-worker-bytes.d.ts"],
       "p2mr": ["dist/p2mr.d.ts"],
-      "registration": ["dist/registration.d.ts"]
+      "registration": ["dist/registration.d.ts"],
+      "payment-window": ["dist/payment-window.d.ts"]
     }
   },
   "exports": {
@@ -24,10 +26,20 @@
       "require": "./dist/classical-public-key.js",
       "import": "./dist/classical-public-key.js"
     },
+    "./payment-window": {
+      "types": "./dist/payment-window.d.ts",
+      "import": "./dist/payment-window.js",
+      "require": "./dist/payment-window.js"
+    },
     "./registration": {
       "types": "./dist/registration.d.ts",
       "require": "./dist/registration.js",
       "import": "./dist/registration.js"
+    },
+    "./shrincs-worker-bytes": {
+      "types": "./dist/shrincs-worker-bytes.d.ts",
+      "import": "./dist/shrincs-worker-bytes.js",
+      "require": "./dist/shrincs-worker-bytes.js"
     },
     "./p2mr": {
       "types": "./dist/p2mr.d.ts",

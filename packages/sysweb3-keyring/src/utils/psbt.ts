@@ -1,5 +1,17 @@
-import { getNetworkConfig } from '@sidhujag/sysweb3-network';
+import {
+  getNetworkConfig,
+  getNetworkConfigFromCoin,
+  findUtxoCoinByRegistration,
+  type INetwork,
+} from '@sidhujag/sysweb3-network';
 import * as syscoinjs from 'syscoinjs-lib';
+
+export function getWalletUtxoNetworkConfig(network: INetwork) {
+  // The ticker alone cannot distinguish Syscoin testnet and regtest.
+  if (network.chainId === 31337 && network.slip44 === 1)
+    return getNetworkConfigFromCoin(findUtxoCoinByRegistration(network));
+  return getNetworkConfig(network.slip44, network.currency);
+}
 
 /**
  * Utility functions for PSBT conversion between Pali and syscoinjs formats
@@ -13,7 +25,7 @@ export class PsbtUtils {
    */
   static fromPali(psbtFromPali: any, network: any): any {
     // Anchor import to the correct bitcoinjs network to preserve address HRP
-    const networkCfg = getNetworkConfig(network.slip44, network.currency);
+    const networkCfg = getWalletUtxoNetworkConfig(network);
     const isTestnet = network.slip44 === 1;
     const bitcoinjsNetwork = isTestnet
       ? networkCfg.networks.testnet

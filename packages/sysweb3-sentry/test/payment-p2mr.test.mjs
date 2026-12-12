@@ -8,6 +8,8 @@ import {
   decodeP2MRPaymentBackup,
   generateP2MRPaymentBackup,
   paymentP2MRLeafHash,
+  paymentP2MRKeyCommitment,
+  paymentP2MRRootFromCommitment,
   paymentP2MRRoot,
   signP2MRPaymentDigest,
   sentryP2MRAddress,
@@ -31,6 +33,10 @@ test('Core regtest payment address and backup vector match', async () => {
   const root = 'a358212096c54a6baf91bb980d8fb4407c030355a205fd552c42b831a7d16296';
   const parsed = await decodeP2MRPaymentBackup(backup);
   assert.equal(parsed.publicKey, publicKey);
+  const commitment = paymentP2MRKeyCommitment(genesis, publicKey);
+  assert.match(commitment, /^[0-9a-f]{64}$/);
+  assert.notEqual(commitment, publicKey);
+  assert.equal(paymentP2MRRootFromCommitment(genesis, commitment), root);
   assert.equal(paymentP2MRRoot(genesis, publicKey), root);
   assert.equal(
     sentryP2MRAddress(root, 'bcrt'),

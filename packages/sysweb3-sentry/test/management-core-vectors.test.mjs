@@ -9,6 +9,7 @@ import {
   buildSentryOperatorUpdate,
   decodeSentryTransaction,
   importSentryAuthorityKey,
+  paymentP2MRRoot,
   sentryKeyId,
   sentryCollateralRootFromCommitment,
   sentryP2MRRoot,
@@ -420,6 +421,34 @@ test(
       reviewSentryManagementOperation(update, context).authorizations[0].digest,
       registrar.digest
     );
+    const exposedPayout = (publicKey) =>
+      '5220' + paymentP2MRRoot(chain.genesisHash, publicKey);
+    for (const publicKey of [owner.publicKey, operator.publicKey]) {
+      const exposed = buildSentryRegistrarUpdate({
+        ...options,
+        ...ownerUpdate,
+        payoutScript: exposedPayout(publicKey),
+      });
+      assert.throws(
+        () =>
+          reviewSentryManagementOperation(exposed, {
+            ...context,
+            allowOwnerPreparation: true,
+          }),
+        /payment payout cannot use an exposed authority key/
+      );
+    }
+    assert.throws(
+      () =>
+        reviewSentryManagementOperation(update, {
+          ...context,
+          node: {
+            ...node,
+            operatorPayoutScript: exposedPayout(owner.publicKey),
+          },
+        }),
+      /payment payout cannot use an exposed authority key/
+    );
     const signed = await signSentryManagementOperation(update, context, owner);
     assert.equal(signed.complete, true);
     assert.equal(
@@ -453,6 +482,18 @@ test(
         candidate,
       });
       const ctx = { ...context, node: current };
+      for (const field of ['payoutScript', 'operatorPayoutScript']) {
+        for (const publicKey of [owner.publicKey, candidate.publicKey]) {
+          assert.throws(
+            () =>
+              reviewSentryManagementOperation(req, {
+                ...ctx,
+                node: { ...current, [field]: exposedPayout(publicKey) },
+              }),
+            /payment payout cannot use an exposed authority key/
+          );
+        }
+      }
       if (mode === 'rotate')
         assert.throws(
           () =>

@@ -30,6 +30,27 @@ import {
   replacePayload,
 } from './fixture.mjs';
 
+test('accepts witnessed transactions through the standard weight limit', () => {
+  const tx = {
+    version: 2,
+    inputs: [{ txid: '11'.repeat(32), vout: 0, sequence: 0xfffffffd, scriptHex: '', witness: [] }],
+    outputs: [{ valueSatoshis: '1', scriptHex: '51' }],
+    lockTime: 0,
+  };
+  const witness = tx.inputs[0].witness;
+  witness.push(...Array(39).fill('00'.repeat(10_000)));
+  const initial = decodeSentryTransaction(hex(encodeTransaction(tx)));
+  const remaining = 400_000 - initial.weight - 3; // CompactSize prefix for the final item.
+  witness.push('00'.repeat(remaining));
+  const boundary = encodeTransaction(tx);
+  assert.equal(decodeSentryTransaction(hex(boundary)).weight, 400_000);
+  witness[witness.length - 1] += '00';
+  assert.throws(() => encodeTransaction(tx), /standard weight/);
+  // Increase the stripped output script by one byte without changing the witness.
+  const twoByteScript = hex(boundary).replace('01000000000000000151', '0100000000000000025151');
+  assert.throws(() => decodeSentryTransaction(twoByteScript), /standard weight/);
+});
+
 test('capabilities distinguish active legacy BLS v3 and PQ v4; no opaque hash API', () => {
   assert.deepEqual(getSentryCapabilities().operations, ['updateService']);
   assert.deepEqual(getSentryCapabilities().keyRoles, ['operator']);
@@ -38,6 +59,10 @@ test('capabilities distinguish active legacy BLS v3 and PQ v4; no opaque hash AP
 
 test('unsigned legacy service request reviews exact NEVM change, funding and payload', async () => {
   const { request, context } = await legacyFixture();
+  const feeSigned = decodeSentryTransaction(request.transactionHex);
+  feeSigned.inputs[0].witness = Array(14).fill('00'.repeat(7856));
+  const transactionHex = hex(encodeTransaction(feeSigned));
+  assert.equal(validateSentryOperationRequest({ ...request, transactionHex }).transactionHex, transactionHex);
   const review = reviewSentryOperation(request, context);
   assert.equal(review.feeSatoshis, '2000');
   assert.deepEqual(review.changes.nevmAddress, {

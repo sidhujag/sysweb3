@@ -10,7 +10,7 @@ import * as syscoinjs from 'syscoinjs-lib';
 
 import { trezorResponseError } from './connect';
 import { captureHardwareSigningData } from '../hardware-signing-data';
-import { serializeWitness } from './witness';
+import { serializeWitness } from '../utils/witness';
 import {
   assertHardwareOperationCurrent,
   captureHardwareTransactionAuthority,

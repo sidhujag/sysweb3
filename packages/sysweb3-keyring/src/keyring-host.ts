@@ -1,3 +1,4 @@
+import type { RegtestShrincsPorts, SignP2MRPayment } from './payment-p2mr';
 import { createVaultPersistence } from './storage-core';
 
 import type {
@@ -78,9 +79,11 @@ export function createKeyringHost(
 
 export type SecretLifetimePolicy = 'session' | 'operation';
 
-export type KeyringOptions = {
+export type KeyringOptions = RegtestShrincsPorts & {
   /** Session is the existing extension policy. Mobile must explicitly select operation. */
   secretLifetime?: SecretLifetimePolicy;
+  getPaymentBip39Passphrase?: () => string;
+  signP2MRPayment?: SignP2MRPayment;
   captureEvmSubmission: CaptureEvmSubmission | null;
   receiveDeviceUnlock?(controls: DeviceUnlockControls): void;
 };
@@ -90,8 +93,10 @@ export interface KeyringHostBinding {
   readonly [bindingBrand]: true;
 }
 
-type PreparedHost = Omit<BoundHost, 'deviceUnlockPort'> & {
+type PreparedHost = Omit<BoundHost, 'deviceUnlockPort'> & RegtestShrincsPorts & {
   authority: KeyringHost;
+  getPaymentBip39Passphrase?: () => string;
+  signP2MRPayment?: SignP2MRPayment;
   captureEvmSubmission: CaptureEvmSubmission | null;
   secretLifetime: SecretLifetimePolicy;
   deviceUnlock?: {
@@ -121,6 +126,13 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
   const { deviceUnlockPort, ...storage } = bound;
   const {
     captureEvmSubmission,
+    getPaymentBip39Passphrase,
+    signP2MRPayment,
+    requireRegtestShrincsPayment,
+    deriveRegtestShrincsPaymentPublicKey,
+    signRegtestShrincsPayment,
+    signFreshRegtestShrincsPayment,
+    verifyRegtestShrincsPayment,
     receiveDeviceUnlock,
     secretLifetime = 'session',
   } = options ?? {};
@@ -133,10 +145,24 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     throw new TypeError(
       'Keyring host requires an explicit EVM submission capability'
     );
+  if (getPaymentBip39Passphrase !== undefined && typeof getPaymentBip39Passphrase !== 'function')
+    throw new TypeError('Invalid payment passphrase provider');
+  if (signP2MRPayment !== undefined && typeof signP2MRPayment !== 'function')
+    throw new TypeError('Invalid local P2MR payment signer');
+  for (const port of [requireRegtestShrincsPayment, deriveRegtestShrincsPaymentPublicKey, signRegtestShrincsPayment, signFreshRegtestShrincsPayment, verifyRegtestShrincsPayment]) {
+    if (port !== undefined && typeof port !== 'function') throw new TypeError('Invalid SHRINCS wallet capability');
+  }
   const dependencies = {
     ...storage,
     authority: host,
     captureEvmSubmission,
+    getPaymentBip39Passphrase,
+    signP2MRPayment,
+    requireRegtestShrincsPayment,
+    deriveRegtestShrincsPaymentPublicKey,
+    signRegtestShrincsPayment,
+    signFreshRegtestShrincsPayment,
+    verifyRegtestShrincsPayment,
     secretLifetime,
   };
   if (receiveDeviceUnlock === undefined)

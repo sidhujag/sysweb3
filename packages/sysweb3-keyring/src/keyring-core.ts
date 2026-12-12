@@ -1,3 +1,15 @@
+import {
+  pqWatchWindow,
+  syscoinPaymentNetworkForGenesis,
+  syscoinV2PaymentAccount,
+  syscoinWalletSeed,
+} from './payment-profile-v2';
+import {
+  Slip27PaymentAccount,
+  paymentKeyDerivation,
+  type PaymentKeyDerivation,
+} from './payment-slip27';
+import type { PaymentSource } from './payment-p2mr';
 import ecc from '@bitcoinerlab/secp256k1';
 import {
   INetwork,
@@ -25,7 +37,28 @@ const SLH_DSA_DERIVATION_VERSION = 1;
 const SLH_DSA_SETUP_SECRET_HEX_LENGTH = 64;
 const SLH_DSA_PARAMETER_SET = 'SLH-DSA-SHA2-128-24';
 
+import { encodeRegtestShrincsBackup } from '@sidhujag/sysweb3-sentry/p2mr';
+import type { RegtestShrincsPorts } from './payment-p2mr';
+import {
+  discoverPaymentWindows,
+  parsePaymentWindow,
+  validatePaymentRange,
+  type PaymentWindowRequest,
+} from './payment-window';
 import { currentVaultRefusals } from './current-vault-refusal';
+import {
+  derivePaymentWindow,
+  signPaymentWindowPsbt,
+  regtestPaymentNetwork,
+  p2mrPaymentBackupFromSeed,
+  paymentAddressForPublicKey,
+  paymentP2MRNetwork,
+  previewP2MRPaymentBackup,
+  signP2MRPaymentPsbt,
+  signRegtestShrincsPsbt,
+  regtestShrincsDescriptor,
+  requireShrincsNetwork,
+} from './payment-p2mr';
 import { isHexString } from './ethers-v6';
 import {
   assertHardwareOperationCurrent,
@@ -99,6 +132,7 @@ import {
   createPsbtDerivationGuard,
 } from './utils/psbt-account-scope';
 import { selectUtxoAddress } from './utils/utxo-address-discovery';
+import { getWalletUtxoNetworkConfig } from './utils/psbt';
 import { deriveDescriptorAddress } from './utils/watch-descriptor';
 
 import type { KeyringHostBinding, SessionOwner } from './keyring-host';
@@ -393,9 +427,18 @@ export class KeyringCore<
 
     return Object.values(accounts || {}).some((accountsByType) =>
       Object.values(accountsByType || {}).some((account) => {
-        if (!account?.address) {
-          return false;
-        }
+        if (
+          account?.paymentSuite === 'regtest-shrincs' &&
+          account.xpub?.startsWith('p2mrw1:') &&
+          address.startsWith('bcrt1z') &&
+          this.getVault().activeNetwork.chainId === 31337 &&
+          deriveDescriptorAddress(
+            account.xpub,
+            this.getVault().activeNetwork
+          ) === address
+        )
+          return true;
+        if (!account?.address) return false;
 
         const accountAddress = caseInsensitive
           ? account.address.toLowerCase()
@@ -410,6 +453,9 @@ export class KeyringCore<
   private sessionPassword: SecureBuffer | null = null;
   private sessionMnemonic: SecureBuffer | null = null; // can be a mnemonic or a zprv, can be changed to a zprv when using an imported wallet
   private privateRecordSessionRevision = 0;
+  private readonly getPaymentBip39Passphrase?: () => string;
+  private readonly shrincsPorts: RegtestShrincsPorts;
+  private readonly signP2MRPayment?: import('./payment-p2mr').SignP2MRPayment;
   private sessionLifetime = new AbortController();
   private readonly secretLifetime: 'session' | 'operation';
   private publicSession = false;
@@ -429,7 +475,16 @@ export class KeyringCore<
     hardware: KeyringHardware<TLedger, TTrezor>
   ) {
     const dependencies = takeKeyringHostBinding(binding);
+    this.getPaymentBip39Passphrase = dependencies.getPaymentBip39Passphrase;
     this.authority = dependencies.authority;
+    this.signP2MRPayment = dependencies.signP2MRPayment;
+    this.shrincsPorts = {
+      requireRegtestShrincsPayment: dependencies.requireRegtestShrincsPayment,
+      deriveRegtestShrincsPaymentPublicKey: dependencies.deriveRegtestShrincsPaymentPublicKey,
+      signRegtestShrincsPayment: dependencies.signRegtestShrincsPayment,
+      signFreshRegtestShrincsPayment: dependencies.signFreshRegtestShrincsPayment,
+      verifyRegtestShrincsPayment: dependencies.verifyRegtestShrincsPayment,
+    };
     this.secretLifetime = dependencies.secretLifetime;
     this.#sessionOwnership = {
       tracker: dependencies.sessionOwner,
@@ -1402,7 +1457,8 @@ export class KeyringCore<
   }
 
   public addNewAccount = async (
-    label?: string
+    label?: string,
+    options?: { legacySyscoin?: true }
   ): Promise<IKeyringAccountState> => {
     // Check if wallet is unlocked
     if (!this.isUnlocked()) {
@@ -1412,7 +1468,10 @@ export class KeyringCore<
     // addNewAccount should only create accounts from the main seed
     // For importing accounts (including zprvs), use importAccount
     if (this.getActiveChain() === INetworkType.Syscoin) {
-      return await this.addNewAccountToSyscoinChain(label);
+      return await this.addNewAccountToSyscoinChain(
+        label,
+        options?.legacySyscoin
+      );
     } else {
       // EVM chainType
       return await this.addNewAccountToEth(label);
@@ -1785,6 +1844,12 @@ export class KeyringCore<
     read: SyscoinUtxoReadContext,
     rotateReceiving = false
   ): Promise<string> => {
+    if (account.paymentProfile === 'shrincs-pending')
+      return Promise.reject(
+        new Error('SHRINCS payments are pending network activation')
+      );
+    if (account.paymentProfile === 'p2mr-hd-v1')
+      return this.issuePaymentChild(account, change, read);
     const { xpub, isImported, address } = account;
     if (
       isImported &&
@@ -1796,10 +1861,104 @@ export class KeyringCore<
     return this.discoverUtxoAddress(change, read, rotateReceiving);
   };
 
+  private async issuePaymentChild(
+    account: IKeyringAccountState,
+    change: boolean,
+    read: SyscoinUtxoReadContext
+  ) {
+    if (!read.allocateUtxoAddress)
+      throw new Error(
+        'Payment address allocation requires durable wallet storage'
+      );
+    const guard = this.capturePublicWalletContext();
+    const current = () => {
+      read.assertCurrent();
+      guard();
+    };
+    const { genesisHash, hrp } = await requireShrincsNetwork(
+      read.network,
+      this.shrincsPorts,
+      current
+    );
+    const branch = change ? 1 : 0;
+    let window = parsePaymentWindow(account.xpub, genesisHash, hrp);
+    const missing = new Error('Payment window exhausted');
+    const discover = new Error('Payment discovery required');
+    let restored: { receivingIndex: number; changeIndex: number } | undefined;
+    for (;;) {
+      let required = 0;
+      let selected: UtxoIssuedAddress | undefined;
+      try {
+        const issued = await read.allocateUtxoAddress((state) => {
+          current();
+          const counters = state ?? restored;
+          if (!counters) throw discover;
+          const index = change ? counters.changeIndex : counters.receivingIndex;
+          validatePaymentRange(index, 1);
+          const child = (change ? window.change : window.receive).find(
+            (item) => item.index === index
+          );
+          if (!child) {
+            required = index;
+            throw missing;
+          }
+          selected = {
+            branch,
+            index,
+            address: child.address,
+            path: `p2mr/${branch}/${index}`,
+            script: '5220' + child.root,
+          };
+          return {
+            issued: selected,
+            state: {
+              ...counters,
+              [change ? 'changeIndex' : 'receivingIndex']: index + 1,
+            },
+          };
+        });
+        current();
+        if (
+          !selected ||
+          issued.address !== selected.address ||
+          issued.script !== selected.script ||
+          issued.index !== selected.index ||
+          issued.branch !== branch ||
+          issued.path !== selected.path
+        )
+          throw new Error('Payment address reservation mismatch');
+        return issued.address;
+      } catch (error) {
+        if (error === discover) {
+          const result = await this.discoverPaymentAccount(read);
+          restored = {
+            receivingIndex: result.nextReceive,
+            changeIndex: result.nextChange,
+          };
+          continue;
+        }
+        if (error !== missing) throw error;
+        window = await this.readPaymentPage(
+          account,
+          read.network,
+          {
+            receiveStart: required - (required % 20),
+            changeStart: required - (required % 20),
+            count: Math.min(20, 0x80000000 - (required - (required % 20))),
+          },
+          current,
+          true
+        );
+      }
+    }
+  }
+
   private assertUtxoDerivationAvailable(
     account: IKeyringAccountState,
     field: 'Public key' | 'BIP32 path'
   ) {
+    if (account.paymentProfile)
+      throw new Error(`${field} is unavailable for SHRINCS payment accounts`);
     if (account.isImported && account.xpub === account.address)
       throw new Error(
         `${field} not available for single-address imported accounts`
@@ -1852,6 +2011,10 @@ export class KeyringCore<
         throw new Error('Account not found');
       }
 
+      if (account.paymentKeyDerivation === 'slip27-shrincs-v1' || account.paymentKeyDerivation === 'slip27-shrincs-v2')
+        throw new Error(
+          'Back up the mnemonic to recover this HD payment account'
+        );
       // Decrypt the stored private key using secure method
       const decryptedPrivateKey = this.withSecureData((sessionPwd) => {
         const decrypted = CryptoJS.AES.decrypt(
@@ -1896,13 +2059,19 @@ export class KeyringCore<
   };
 
   private isDescriptor = (s: string): boolean =>
+    s?.startsWith('p2mrw1:') ||
     /^(addr|pkh|wpkh|sh|wsh|tr|combo|multi|sortedmulti)\s*\(/i.test(s || '');
 
   private isXpubLike = (s: string): boolean =>
     /^(xpub|tpub|zpub|vpub)/i.test(s || '');
 
   private isWatchOnlyAccount(a: IKeyringAccountState): boolean {
-    if (a.isLedgerWallet || a.isTrezorWallet) return false;
+    if (
+      a.isLedgerWallet ||
+      a.isTrezorWallet ||
+      (!a.isImported && (a.paymentKeyDerivation === 'slip27-shrincs-v1' || a.paymentKeyDerivation === 'slip27-shrincs-v2'))
+    )
+      return false;
     if (!a.xprv || a.xprv === '') {
       if (a.xpub === a.address) return true; // single-address imported
       if (this.isXpubLike(a.xpub) || this.isDescriptor(a.xpub)) return true; // xpub/descriptor watch-only
@@ -2298,7 +2467,7 @@ export class KeyringCore<
   public isSeedValid = (seedPhrase: string) =>
     BIP84.validateMnemonic(seedPhrase);
 
-  public createNewSeed = (wordCount = 12) => {
+  public createNewSeed = (wordCount = 24) => {
     if (![12, 15, 18, 21, 24].includes(wordCount)) {
       throw new RangeError('Unsupported BIP39 word count');
     }
@@ -2590,6 +2759,404 @@ export class KeyringCore<
     // The calling code should handle the Redux dispatch
     // Return the created account for Pali to add to store
     return importedAccount;
+  }
+
+  /** Preview the selected network's P2MR address without importing the key. */
+  public async previewP2MRPaymentBackup(encoded: string) {
+    if (!this.isUnlocked()) throw new Error('Wallet must be unlocked');
+    const network = this.getVault().activeNetwork;
+    return previewP2MRPaymentBackup(encoded, network);
+  }
+
+  public async previewRegtestShrincsPaymentBackup(encoded: string) {
+    if (!this.isUnlocked()) throw new Error('Wallet must be unlocked');
+    const { address, publicKey } = await regtestShrincsDescriptor(
+      encoded, this.getVault().activeNetwork, this.shrincsPorts, this.capturePsbtSigningContext()
+    );
+    return { address, publicKey };
+  }
+
+  private async withPaymentSource<T>(
+    account: IKeyringAccountState,
+    operation: (source: PaymentSource) => Promise<T>
+  ): Promise<T> {
+    const version = paymentKeyDerivation(account.paymentKeyDerivation, 'pali-development-v1');
+    if (version === 'pali-development-v1') return operation(this.paymentBackup(account));
+    if (account.isImported || account.paymentDerivationIndex !== account.id)
+      throw new Error('Invalid mnemonic payment account');
+    const source = this.slip27Account(account.id, version);
+    try {
+      if (source.identity() !== account.paymentIdentity)
+        throw new Error('Payment account does not match the mnemonic');
+      return await operation(source);
+    } finally {
+      source.destroy();
+    }
+  }
+
+  private slip27Account(
+    accountIndex: number,
+    version: 'slip27-shrincs-v1' | 'slip27-shrincs-v2' = 'slip27-shrincs-v2'
+  ) {
+    const network = this.getVault().activeNetwork;
+    const { genesisHash } = network.chainId === 31337 ? regtestPaymentNetwork(network) : paymentP2MRNetwork(network);
+    const mnemonic = this.getDecryptedMnemonic();
+    if (!this.isSeedValid(mnemonic))
+      throw new Error('Valid wallet phrase required');
+    if (version === 'slip27-shrincs-v2') {
+      const passphrase = this.getPaymentBip39Passphrase ? this.getPaymentBip39Passphrase() : '';
+      const seed = syscoinWalletSeed(mnemonic, passphrase);
+      try {
+        return syscoinV2PaymentAccount(seed, syscoinPaymentNetworkForGenesis(genesisHash), String(accountIndex));
+      } finally {
+        seed.fill(0);
+      }
+    }
+    return Slip27PaymentAccount.fromMnemonic(
+      mnemonic,
+      network.slip44,
+      accountIndex
+    );
+  }
+
+  private paymentBackup(account: IKeyringAccountState): string {
+    return this.withSecureData((password) => {
+      const backup = CryptoJS.AES.decrypt(account.xprv, password).toString(
+        CryptoJS.enc.Utf8
+      );
+      if (
+        !backup.startsWith('sysshrincsdev1:') &&
+        !backup.startsWith('syspqkey1:')
+      )
+        throw new Error('No payment backup for this account');
+      return backup;
+    });
+  }
+
+  public async derivePQWatchWindow(range: PaymentWindowRequest) {
+    const vault = this.getVault();
+    const selected = vault.accounts[vault.activeAccount.type][vault.activeAccount.id];
+    if (selected.paymentKeyDerivation !== 'slip27-shrincs-v2' || selected.isImported)
+      throw new Error('Select a Syscoin Wallet v2 payment account');
+    const network = vault.activeNetwork;
+    const { genesisHash } = network.chainId === 31337 ? regtestPaymentNetwork(network) : paymentP2MRNetwork(network);
+    const page = await this.deriveP2MRPaymentWindow({ receiveStart: range.receiveStart,
+      changeStart: range.changeStart, count: range.count, paymentKeyDerivation: 'slip27-shrincs-v2' });
+    return pqWatchWindow(syscoinPaymentNetworkForGenesis(genesisHash), String(selected.id), page);
+  }
+
+  public async deriveP2MRPaymentWindow(
+    range: PaymentWindowRequest & {
+      accountIndex?: number;
+      suite?: 'regtest-shrincs' | 'slh';
+      paymentKeyDerivation?: PaymentKeyDerivation;
+    }
+  ) {
+    const vault = this.getVault();
+    const guard = this.capturePsbtSigningContext();
+    const scheme = paymentKeyDerivation(
+      range.paymentKeyDerivation,
+      'slip27-shrincs-v2'
+    );
+    const derive = (source: PaymentSource) =>
+      derivePaymentWindow(
+        source,
+        vault.activeNetwork,
+        range,
+        this.shrincsPorts,
+        guard
+      );
+    if (range.accountIndex === undefined) {
+      const selected =
+        vault.accounts[vault.activeAccount.type][vault.activeAccount.id];
+      if (
+        range.paymentKeyDerivation !== undefined &&
+        scheme !==
+          paymentKeyDerivation(
+            selected.paymentKeyDerivation,
+            'pali-development-v1'
+          )
+      )
+        throw new Error(
+          'Payment derivation does not match the selected account'
+        );
+      return this.withPaymentSource(selected, derive);
+    }
+    if (
+      range.suite === 'slh' &&
+      (range.paymentKeyDerivation === 'slip27-shrincs-v1' || range.paymentKeyDerivation === 'slip27-shrincs-v2')
+    )
+      throw new Error('SHRINCS derivation requires the SHRINCS payment suite');
+    if (range.suite === 'slh' || scheme === 'pali-development-v1')
+      return derive(
+        (
+          await this.generatePaymentBackup(
+            range.suite ?? 'regtest-shrincs',
+            range.accountIndex
+          )
+        ).backup
+      );
+    const source = this.slip27Account(range.accountIndex, scheme);
+    try {
+      return await derive(source);
+    } finally {
+      source.destroy();
+    }
+  }
+
+  public async discoverP2MRPaymentAccount(
+    ownedRead: SyscoinOwnedReadOptions,
+    issued?: { receive: number; change: number }
+  ) {
+    const { read } = this.getActiveUtxoAddressAccount(
+      this.getVault().activeAccount.id,
+      ownedRead
+    );
+    return this.discoverPaymentAccount(read, issued);
+  }
+
+  public async extendP2MRPaymentWatchPages(
+    range: PaymentWindowRequest
+  ): Promise<IKeyringAccountState> {
+    const vault = this.getVault();
+    const account =
+      vault.accounts[vault.activeAccount.type][vault.activeAccount.id];
+    if (account.paymentProfile !== 'p2mr-hd-v1')
+      throw new Error('Select an active HD payment account');
+    const page = await this.withPaymentSource(account, (source) =>
+      derivePaymentWindow(
+        source,
+        vault.activeNetwork,
+        range,
+        this.shrincsPorts,
+        this.capturePsbtSigningContext()
+      )
+    );
+    const pages = new Set(account.paymentWatchPages ?? []);
+    if (page.descriptor !== account.xpub) pages.add(page.descriptor);
+    return { ...account, paymentWatchPages: Array.from(pages) };
+  }
+
+  private async readPaymentPage(
+    account: IKeyringAccountState,
+    network: INetwork,
+    range: PaymentWindowRequest,
+    current: () => void,
+    requirePersisted = false
+  ) {
+    current();
+    const { genesisHash, hrp } = regtestPaymentNetwork(network);
+    for (const descriptor of [
+      account.xpub,
+      ...(account.paymentWatchPages ?? []),
+    ]) {
+      const page = parsePaymentWindow(descriptor, genesisHash, hrp);
+      if (
+        page.receive[0]!.index === range.receiveStart &&
+        page.change[0]!.index === range.changeStart &&
+        page.receive.length === range.count &&
+        page.change.length === range.count
+      )
+        return page;
+    }
+    if (requirePersisted || !this.isUnlocked())
+      throw Object.assign(
+        new Error('Derive and persist the next payment watch page'),
+        { code: 'PAYMENTS_WATCH_PAGE_REQUIRED', range }
+      );
+    return this.withPaymentSource(account, (source) =>
+      derivePaymentWindow(source, network, range, this.shrincsPorts, current)
+    );
+  }
+
+  private async discoverPaymentAccount(
+    read: SyscoinUtxoReadContext,
+    issued?: { receive: number; change: number }
+  ) {
+    const account = this.getVault().accounts[read.accountType][read.accountId];
+    const guard = this.capturePublicWalletContext();
+    const current = () => {
+      guard();
+      read.assertCurrent();
+    };
+    const highWater = issued ?? (await read.getP2MRIssuedState?.());
+    current();
+    return discoverPaymentWindows(
+      (range) => this.readPaymentPage(account, read.network, range, current),
+      async (descriptor) => {
+        current();
+        read.authorizeP2MRWatchPage?.(descriptor);
+        const record = await fetchOwnedBlockbookAccount(
+          read.network.url,
+          descriptor,
+          read.transport
+        );
+        current();
+        if (
+          !record ||
+          typeof record !== 'object' ||
+          record.address !== descriptor
+        )
+          throw new Error('Invalid Blockbook payment descriptor response');
+        return record.tokens ?? [];
+      },
+      highWater
+    );
+  }
+
+  public generateRegtestShrincsPaymentBackup() {
+    return this.generatePaymentBackup('regtest-shrincs');
+  }
+
+  public generateP2MRPaymentBackup() {
+    return this.generatePaymentBackup('slh');
+  }
+
+  private async generatePaymentBackup(
+    suite: 'regtest-shrincs' | 'slh',
+    fixedIndex?: number
+  ) {
+    if (!this.isUnlocked()) throw new Error('Wallet must be unlocked');
+    if (fixedIndex !== undefined) validatePaymentRange(fixedIndex, 1);
+    const vault = this.getVault();
+    const network = vault.activeNetwork;
+    const sessionGuard = this.capturePsbtSigningContext();
+    const { genesisHash, hrp } =
+      suite === 'regtest-shrincs'
+        ? fixedIndex === undefined
+          ? await requireShrincsNetwork(
+              network,
+              this.shrincsPorts,
+              sessionGuard
+            )
+          : regtestPaymentNetwork(network)
+        : paymentP2MRNetwork(network);
+    const mnemonic = this.getDecryptedMnemonic().normalize('NFKD');
+    if (!this.isSeedValid(mnemonic))
+      throw new Error(
+        'Seed-backed P2MR payments require a valid wallet phrase. You can import a separately backed-up payment key.'
+      );
+    const imported = Object.values<IKeyringAccountState>(
+      vault.accounts[KeyringAccountType.Imported]
+    );
+    const paymentAccounts = [
+      ...imported,
+      ...Object.values<IKeyringAccountState>(
+        vault.accounts[KeyringAccountType.HDAccount]
+      ),
+    ];
+    const used = new Set(
+      paymentAccounts
+        .filter(
+          (account) =>
+            account.paymentSuite ===
+            (suite === 'regtest-shrincs' ? 'regtest-shrincs' : undefined)
+        )
+        .map((account) => account.paymentDerivationIndex)
+    );
+    const revision = this.privateRecordSessionRevision;
+    const assertCurrent = () => {
+      sessionGuard();
+      const current = this.getVault().activeNetwork;
+      if (
+        suite === 'slh' &&
+        paymentP2MRNetwork(current).genesisHash !== genesisHash
+      )
+        throw new Error('Payment account creation network changed');
+      if (
+        !this.isUnlocked() ||
+        revision !== this.privateRecordSessionRevision ||
+        current.kind !== network.kind ||
+        current.chainId !== network.chainId ||
+        current.slip44 !== network.slip44 ||
+        current.url !== network.url
+      )
+        throw new Error('Payment account creation context changed');
+    };
+    // Portable leaf backups grant no authority over other SLIP-0027 children.
+    if (suite === 'regtest-shrincs' && fixedIndex === undefined) {
+      for (let index = 0; index <= paymentAccounts.length; index++) {
+        if (used.has(index)) continue;
+        const source = this.slip27Account(index);
+        try {
+          const backup = source.childBackup(0, 0);
+          const { address, publicKey } = await regtestShrincsDescriptor(
+            backup,
+            network,
+            this.shrincsPorts,
+            assertCurrent
+          );
+          assertCurrent();
+          if (!this.accountAddressExists(vault.accounts, address))
+            return { backup, publicKey, paymentDerivationIndex: index };
+        } finally {
+          source.destroy();
+        }
+      }
+      throw new Error('Payment account index unavailable');
+    }
+    const root = CryptoJS.PBKDF2(mnemonic, 'mnemonic', {
+      hasher: CryptoJS.algo.SHA512,
+      iterations: 2048,
+      keySize: 512 / 32,
+    });
+    try {
+      // Every child requires the secret BIP39 seed. The network and payment-only
+      // domain separate this branch from ECDSA, Sentry roles and SLH session keys.
+      for (
+        let index = fixedIndex ?? 0;
+        index <= (fixedIndex ?? paymentAccounts.length);
+        index++
+      ) {
+        if (fixedIndex === undefined && used.has(index)) continue;
+        const scheme =
+          suite === 'regtest-shrincs'
+            ? 'SHRINCS-SHA256-regtest'
+            : 'SLH-DSA-SHAKE-128s';
+        const path = `PALI/P2MR/${scheme}/payment/v1/${genesisHash}/account/${index}/receive/0`;
+        const child = CryptoJS.HmacSHA512(path, root);
+        const seed = new Uint8Array(48);
+        try {
+          for (let i = 0; i < seed.length; i++)
+            seed[i] = child.words[i >>> 2] >>> (24 - 8 * (i % 4));
+          if (suite === 'regtest-shrincs') {
+            const backup = encodeRegtestShrincsBackup(seed);
+            const { publicKey, address } = await regtestShrincsDescriptor(
+              backup,
+              network,
+              this.shrincsPorts,
+              assertCurrent
+            );
+            assertCurrent();
+            if (
+              fixedIndex !== undefined ||
+              !this.accountAddressExists(vault.accounts, address)
+            )
+              return { backup, publicKey, paymentDerivationIndex: index };
+            continue;
+          }
+          const key = await p2mrPaymentBackupFromSeed(seed);
+          assertCurrent();
+          const address = paymentAddressForPublicKey(
+            genesisHash,
+            hrp,
+            key.publicKey
+          );
+          // A separately restored backup may already occupy this deterministic child.
+          if (
+            fixedIndex !== undefined ||
+            !this.accountAddressExists(vault.accounts, address)
+          )
+            return { ...key, paymentDerivationIndex: index };
+        } finally {
+          seed.fill(0);
+          child.words.fill(0);
+        }
+      }
+      throw new Error('Payment account index unavailable');
+    } finally {
+      root.words.fill(0);
+    }
   }
 
   // Import a WIF on UTXO networks and force legacy P2PKH address/type.
@@ -3157,7 +3724,30 @@ export class KeyringCore<
 
     // Determine signer type: HD or WIF single-address
     let signerForUse: any;
-    if (accountType === KeyringAccountType.HDAccount) {
+    const selected = vault.accounts[accountType][accountId];
+    if (selected.paymentProfile === 'shrincs-pending')
+      throw new Error('SHRINCS payments are pending network activation');
+    if (selected.paymentProfile === 'p2mr-hd-v1') {
+      signerForUse = {
+        sign: (psbt: Psbt) =>
+          this.withPaymentSource(selected, (source) =>
+            signPaymentWindowPsbt(
+              psbt,
+              source,
+              selected.xpub,
+              vault.activeNetwork,
+              this.shrincsPorts,
+              assertCurrent,
+              this.signP2MRPayment,
+              accountType === KeyringAccountType.Imported &&
+                selected.paymentDerivationIndex === undefined
+                ? accountId
+                : undefined,
+              selected.paymentWatchPages
+            )
+          ),
+      };
+    } else if (accountType === KeyringAccountType.HDAccount) {
       signerForUse = this.createOnDemandUTXOSigner(accountId);
     } else if (accountType === KeyringAccountType.Imported) {
       // Decrypt stored key material
@@ -3172,10 +3762,42 @@ export class KeyringCore<
 
       if (this.isZprv(decrypted)) {
         signerForUse = this.createFreshUTXOSigner(decrypted, accountId);
+      } else if (decrypted.startsWith('sysshrincsdev1:')) {
+        const account = vault.accounts[KeyringAccountType.Imported][accountId];
+        if (account.paymentSuite !== 'regtest-shrincs')
+          throw new Error('SHRINCS account metadata mismatch');
+        signerForUse = {
+          sign: (psbt: Psbt) =>
+            signRegtestShrincsPsbt(
+              psbt,
+              decrypted,
+              vault.activeNetwork,
+              account.address,
+              this.shrincsPorts,
+              assertCurrent,
+              account.paymentDerivationIndex === undefined
+                ? accountId
+                : undefined
+            ),
+        };
+      } else if (decrypted.startsWith('syspqkey1:')) {
+        const accountAddress =
+          vault.accounts[KeyringAccountType.Imported][accountId].address;
+        signerForUse = {
+          sign: (psbt: Psbt) =>
+            signP2MRPaymentPsbt(
+              psbt,
+              decrypted,
+              vault.activeNetwork,
+              accountAddress,
+              this.signP2MRPayment,
+              assertCurrent
+            ),
+        };
       } else {
         // Treat as WIF single-address signer wrapper exposing sign(psbt)
         const network = vault.activeNetwork;
-        const { networks } = getNetworkConfig(network.slip44, network.currency);
+        const { networks } = getWalletUtxoNetworkConfig(network);
         const isTestnet = network.slip44 === 1;
         const bitcoinjsNetwork = isTestnet
           ? networks.testnet
@@ -3219,7 +3841,8 @@ export class KeyringCore<
     const sign = signerForUse.sign.bind(signerForUse);
     signerForUse.sign = async (psbt: Psbt) => {
       assertCurrent();
-      assertPsbtAccountScope(psbt, scope);
+      if (selected.paymentProfile !== 'p2mr-hd-v1')
+        assertPsbtAccountScope(psbt, scope);
       const result = await sign(psbt);
       assertCurrent();
       return result;
@@ -3227,7 +3850,7 @@ export class KeyringCore<
 
     // Create syscoinjs instance with current network (no need to attach signer for signing flow)
     const network = vault.activeNetwork;
-    const networkConfig = getNetworkConfig(network.slip44, network.currency);
+    const networkConfig = getWalletUtxoNetworkConfig(network);
     const isTestnet = network.slip44 === 1;
     const bitcoinjsNetwork = isTestnet
       ? networkConfig?.networks?.testnet
@@ -3257,7 +3880,7 @@ export class KeyringCore<
 
     // Create syscoinjs instance without HD signer for read-only operations
     const network = ownedRead?.network ?? this.getVault().activeNetwork;
-    const networkConfig = getNetworkConfig(network.slip44, network.currency);
+    const networkConfig = getWalletUtxoNetworkConfig(network);
     const isTestnet = network.slip44 === 1;
     const bitcoinjsNetwork = isTestnet
       ? networkConfig?.networks?.testnet
@@ -3275,10 +3898,18 @@ export class KeyringCore<
     if (!ownedRead) return { main: syscoinMainSigner };
     return {
       main: syscoinMainSigner,
+      getPaymentWindows: async () =>
+        (await this.discoverPaymentAccount(ownedRead)).windows,
       getOwnedAddress: (xpub: string, isChangeAddress: boolean) => {
         if (xpub !== ownedRead.xpub)
           throw new Error('UTXO account is not active');
-        return this.discoverUtxoAddress(isChangeAddress, ownedRead);
+        const account =
+          this.getVault().accounts[ownedRead.accountType][ownedRead.accountId];
+        return this.getAddressForUtxoAccount(
+          account,
+          isChangeAddress,
+          ownedRead
+        );
       },
     };
   };
@@ -3669,7 +4300,10 @@ export class KeyringCore<
     };
   };
   // Common helper method for UTXO account creation
-  private async createUTXOAccountAtIndex(accountId: number, label?: string) {
+  public async deriveLegacySyscoinHDAccount(accountId: number, label?: string) {
+    validatePaymentRange(accountId, 1);
+    if (this.getVault().activeNetwork.kind !== INetworkType.Syscoin)
+      throw new Error('Select a Syscoin UTXO network');
     try {
       // Create fresh signer just for this account creation operation
       const freshHDSigner = this.createOnDemandUTXOSigner(accountId);
@@ -3703,14 +4337,227 @@ export class KeyringCore<
     }
   }
 
-  private async addNewAccountToSyscoinChain(label?: string) {
+  /** Restore a historical BIP84 account alongside the default HD payment account. */
+  public async restoreLegacySyscoinAccount(accountIndex: number, label?: string) {
+    validatePaymentRange(accountIndex, 1);
+    const network = this.getVault().activeNetwork;
+    if (
+      network.kind !== INetworkType.Syscoin ||
+      ![57, 5700, 31337].includes(network.chainId)
+    )
+      throw new Error('Select a Syscoin UTXO network');
+    const signer = this.createOnDemandUTXOSigner(accountIndex);
+    const xpub = signer.getAccountXpub();
+    const { HDAccount, Imported } = this.getVault().accounts;
+    if (
+      [...Object.values<IKeyringAccountState>(HDAccount), ...Object.values<IKeyringAccountState>(Imported)].some(
+        (account) => account.xpub === xpub && account.xprv
+      )
+    )
+      throw new Error('Legacy account already exists');
+    return this.importAccount(
+      this.getSysActivePrivateKey(signer),
+      label ?? this.generateNetworkAwareLabel(accountIndex, network)
+    );
+  }
+
+  private legacyPaymentIdentity(genesis: string, accountId: number): string {
+    const mnemonic = this.getDecryptedMnemonic().normalize('NFKD');
+    if (!this.isSeedValid(mnemonic))
+      throw new Error('Valid wallet phrase required');
+    const root = CryptoJS.PBKDF2(mnemonic, 'mnemonic', {
+      hasher: CryptoJS.algo.SHA512,
+      iterations: 2048,
+      keySize: 16,
+    });
+    const child = CryptoJS.HmacSHA256(
+      `PALI/P2MR/watch-identity/v1/${genesis}/account/${accountId}`,
+      root
+    );
+    try {
+      return child.toString(CryptoJS.enc.Hex);
+    } finally {
+      root.words.fill(0);
+      child.words.fill(0);
+    }
+  }
+
+  public async deriveSyscoinHDAccount(
+    accountId: number,
+    label?: string,
+    options?: {
+      paymentKeyDerivation: PaymentKeyDerivation;
+    }
+  ) {
+    validatePaymentRange(accountId, 1);
+    if (this.getVault().activeNetwork.kind !== INetworkType.Syscoin)
+      throw new Error('Select a UTXO network');
+    const network = this.getVault().activeNetwork;
+    // Other UTXO chains retain their registered HD derivation.
+    if (![57, 5700, 31337].includes(network.chainId))
+      return this.deriveLegacySyscoinHDAccount(accountId, label);
+    const genesis =
+      network.chainId === 31337
+        ? regtestPaymentNetwork(network).genesisHash
+        : paymentP2MRNetwork(network).genesisHash;
+    const version = paymentKeyDerivation(options?.paymentKeyDerivation, 'slip27-shrincs-v2');
+    const source = version === 'pali-development-v1' ? undefined : this.slip27Account(accountId, version);
+    try {
+      const account = {
+        ...(version !== 'pali-development-v1' && { paymentKeyDerivation: version }),
+        paymentIdentity: source
+          ? source.identity()
+          : this.legacyPaymentIdentity(genesis, accountId),
+        id: accountId,
+        label: label || this.generateNetworkAwareLabel(accountId, network),
+        isTrezorWallet: false,
+        isLedgerWallet: false,
+        isImported: false,
+        balances: { syscoin: 0, ethereum: 0 },
+        paymentDerivationIndex: accountId,
+      };
+      if (network.chainId !== 31337) {
+        return {
+          ...account,
+          paymentProfile: 'shrincs-pending' as const,
+          address: '',
+          xpub: '',
+          xprv: '',
+        };
+      }
+      const guard = this.capturePsbtSigningContext();
+      let active = false;
+      try {
+        await requireShrincsNetwork(network, this.shrincsPorts, guard);
+        active = true;
+      } catch {
+        guard();
+      }
+      const backup =
+        source ??
+        (await this.generatePaymentBackup('regtest-shrincs', accountId)).backup;
+      const window = await derivePaymentWindow(
+        backup,
+        network,
+        { receiveStart: 0, changeStart: 0, count: 20 },
+        this.shrincsPorts,
+        guard
+      );
+      guard();
+      return {
+        ...account,
+        paymentProfile: active
+          ? ('p2mr-hd-v1' as const)
+          : ('shrincs-pending' as const),
+        paymentSuite: 'regtest-shrincs' as const,
+        address: active ? window.receive[0]!.address : '',
+        xpub: window.descriptor,
+        xprv:
+          typeof backup !== 'string'
+            ? ''
+            : this.withSecureData((password) =>
+                CryptoJS.AES.encrypt(backup, password).toString()
+              ),
+      };
+    } finally {
+      source?.destroy();
+    }
+  }
+
+  public async migrateSingleAddressP2MRPaymentAccount(): Promise<IKeyringAccountState> {
+    const vault = this.getVault();
+    const account =
+      vault.accounts[vault.activeAccount.type][vault.activeAccount.id];
+    if (
+      vault.activeAccount.type !== KeyringAccountType.Imported ||
+      account.paymentSuite !== 'regtest-shrincs' ||
+      account.paymentProfile ||
+      !account.address ||
+      account.xpub !== account.address
+    )
+      throw new Error('Select a single-address SHRINCS payment account');
+
+    const guard = this.capturePsbtSigningContext();
+    await requireShrincsNetwork(vault.activeNetwork, this.shrincsPorts, guard);
+    const window = await derivePaymentWindow(
+      this.paymentBackup(account),
+      vault.activeNetwork,
+      { receiveStart: 0, changeStart: 0, count: 20 },
+      this.shrincsPorts,
+      guard
+    );
+    guard();
+    if (window.receive[0]!.address !== account.address)
+      throw new Error('Original payment address does not match the backup');
+    return {
+      ...account,
+      paymentProfile: 'p2mr-hd-v1' as const,
+      xpub: window.descriptor,
+    };
+  }
+
+  public async activateP2MRPaymentAccount(): Promise<IKeyringAccountState> {
+    const vault = this.getVault();
+    const account =
+      vault.accounts[vault.activeAccount.type][vault.activeAccount.id];
+    if (
+      account.paymentProfile !== 'shrincs-pending' ||
+      !account.xpub.startsWith('p2mrw1:')
+    )
+      throw new Error(
+        'This pending account has no assigned SHRINCS payment profile'
+      );
+    const guard = this.capturePsbtSigningContext();
+    const { genesisHash, hrp } = await requireShrincsNetwork(
+      vault.activeNetwork,
+      this.shrincsPorts,
+      guard
+    );
+    const window = parsePaymentWindow(account.xpub, genesisHash, hrp);
+    const root = await this.withPaymentSource(account, (source) =>
+      regtestShrincsDescriptor(
+        typeof source === 'string' ? source : source.childBackup(0, 0),
+        vault.activeNetwork,
+        this.shrincsPorts,
+        guard
+      )
+    );
+    if (
+      window.receive[0]!.index !== 0 ||
+      root.address !== window.receive[0]!.address
+    )
+      throw new Error('Payment root does not match the wallet');
+    guard();
+    return {
+      ...account,
+      paymentProfile: 'p2mr-hd-v1' as const,
+      address: root.address,
+    };
+  }
+
+  private async addNewAccountToSyscoinChain(label?: string, legacy = false) {
     try {
       // Get next available account ID
       const vault = this.getVault();
-      const accounts = vault.accounts[KeyringAccountType.HDAccount];
-      const nextId = this.getNextAccountId(accounts);
-
-      return await this.createUTXOAccountAtIndex(nextId, label);
+      const accounts = { ...vault.accounts[KeyringAccountType.HDAccount] };
+      if (legacy)
+        return this.deriveLegacySyscoinHDAccount(
+          this.getNextAccountId(accounts),
+          label
+        );
+      // A backup imported by an older wallet can already own the mnemonic's next child.
+      for (;;) {
+        const nextId = this.getNextAccountId(accounts);
+        const candidate = await this.deriveSyscoinHDAccount(nextId, label);
+        if (candidate.paymentSuite !== 'regtest-shrincs') return candidate;
+        const original = deriveDescriptorAddress(
+          candidate.xpub,
+          vault.activeNetwork
+        );
+        if (!this.accountAddressExists(vault.accounts, original))
+          return candidate;
+        accounts[nextId] = candidate;
+      }
     } catch (error) {
       console.log('ERROR addNewAccountToSyscoinChain', {
         error,
@@ -3751,7 +4598,12 @@ export class KeyringCore<
       .filter((account: any) => {
         // Only count accounts that have been properly initialized
         // Placeholder accounts have empty addresses/xprv/xpub
-        return account && account.address && account.xpub;
+        return (
+          account &&
+          ((account.address && account.xpub) ||
+            (account.paymentProfile === 'shrincs-pending' &&
+              /^[0-9a-f]{64}$/.test(account.paymentIdentity)))
+        );
       })
       .map((account: any) => account.id)
       .filter((id) => !isNaN(id))
@@ -3897,6 +4749,49 @@ export class KeyringCore<
   ) {
     const vault = this.getVault();
     const { accounts } = vault;
+    if (
+      privKey.startsWith('syspqkey1:') ||
+      privKey.startsWith('sysshrincsdev1:')
+    ) {
+      if (options?.utxoAddressType)
+        throw new Error('A P2MR payment backup already fixes its address type');
+      const regtest = privKey.startsWith('sysshrincsdev1:');
+      const descriptor = regtest
+        ? await this.previewRegtestShrincsPaymentBackup(privKey)
+        : await previewP2MRPaymentBackup(privKey, vault.activeNetwork);
+      const { address } = descriptor;
+      const paymentWindow = regtest
+        ? await derivePaymentWindow(
+            privKey,
+            vault.activeNetwork,
+            { receiveStart: 0, changeStart: 0, count: 20 },
+            this.shrincsPorts,
+            this.capturePsbtSigningContext()
+          )
+        : undefined;
+      if (this.accountAddressExists(accounts, address))
+        throw new Error('Account already exists on your Wallet.');
+      const id = this.getNextAccountId(accounts[KeyringAccountType.Imported]);
+      const imported = {
+        ...initialActiveImportedAccountState,
+        address,
+        ...('paymentCommitment' in descriptor &&
+        typeof descriptor.paymentCommitment === 'string'
+          ? { paymentCommitment: descriptor.paymentCommitment }
+          : { paymentSuite: 'regtest-shrincs' as const }),
+        label: label || `Imported ${id + 1}`,
+        id,
+        balances: { syscoin: 0, ethereum: 0 },
+        isImported: true,
+        xprv: this.withSecureData((sessionPwd) =>
+          CryptoJS.AES.encrypt(privKey, sessionPwd).toString()
+        ),
+        ...(paymentWindow && { paymentProfile: 'p2mr-hd-v1' as const }),
+        xpub: paymentWindow?.descriptor ?? address,
+        assets: { syscoin: [], ethereum: [] },
+      };
+      return imported satisfies IKeyringAccountState;
+    }
     let importedAccountValue: {
       address: string;
       privateKey: string;
@@ -4216,7 +5111,7 @@ export class KeyringCore<
 
     return {
       formattedNetwork: network,
-      networkConfig: getNetworkConfig(network.slip44, network.currency),
+      networkConfig: getWalletUtxoNetworkConfig(network),
     };
   }
 
@@ -4400,27 +5295,7 @@ export class KeyringCore<
     const network = vault.activeNetwork;
 
     if (network.kind === INetworkType.Syscoin) {
-      // UTXO accounts get network-aware labels since each network has separate keyrings
-      const defaultLabel = label || this.generateNetworkAwareLabel(0, network);
-
-      // Create UTXO account using on-demand signer
-      const freshHDSigner = this.createOnDemandUTXOSigner(0);
-
-      const sysAccount = await this.getFormattedBackendAccount({
-        signer: freshHDSigner,
-      });
-
-      const encryptedXprv = this.getEncryptedXprv(freshHDSigner);
-
-      return {
-        ...this.getInitialAccountData({
-          label: defaultLabel,
-          signer: freshHDSigner,
-          sysAccount,
-          xprv: encryptedXprv,
-        }),
-        balances: { syscoin: 0, ethereum: 0 },
-      } as IKeyringAccountState;
+      return this.deriveSyscoinHDAccount(0, label);
     } else {
       // EVM accounts get generic labels since they work across all EVM networks
       const defaultLabel = label || 'Account 1';

@@ -1,10 +1,12 @@
+import type { PaymentWindow } from '../payment-window';
+import type { IKeyringAccountState } from '../types';
 import {
   findUtxoCoinByRegistration,
   INetworkType,
 } from '@sidhujag/sysweb3-network';
 import { verifyOwnedUtxoRpc } from '@sidhujag/sysweb3-network/cjs/ownedUtxoRpc.js';
 import { ITxid } from '@sidhujag/sysweb3-utils';
-import { Psbt } from 'bitcoinjs-lib';
+import { Psbt, Transaction } from 'bitcoinjs-lib';
 import * as syscoinjs from 'syscoinjs-lib';
 // import { BIP_84, ONE_HUNDRED_MILLION, SYSCOIN_BASIC_FEE } from 'utils';
 
@@ -227,10 +229,41 @@ export type SyscoinUtxoReadContext = Readonly<{
   accountType: KeyringAccountType;
   accountAddress: string;
   allocateUtxoAddress?: SyscoinOwnedReadOptions['allocateUtxoAddress'];
+  getP2MRIssuedState?: SyscoinOwnedReadOptions['getP2MRIssuedState'];
+  authorizeP2MRWatchPage?: SyscoinOwnedReadOptions['authorizeP2MRWatchPage'];
 }>;
 
+async function attachRegtestPaymentParents(psbt: Psbt, read: SyscoinUtxoReadContext) {
+  const parents = new Map<string, Uint8Array>();
+  for (const [index, prevout] of psbt.txInputs.entries()) {
+    read.assertCurrent();
+    const txid = Buffer.from(prevout.hash).reverse().toString('hex');
+    const input = psbt.data.inputs[index]!;
+    let bytes = input.nonWitnessUtxo ?? parents.get(txid);
+    if (!bytes) {
+      const record = await syscoinjs.utils.fetchBackendRawTx(read.network.url, txid, read.transport);
+      read.assertCurrent();
+      if (typeof record?.hex !== 'string' || !record.hex.length || record.hex.length % 2 || !/^[a-f0-9]+$/i.test(record.hex))
+        throw new Error('Missing complete P2MR parent transaction');
+      bytes = Buffer.from(record.hex, 'hex');
+    }
+    const parent = Transaction.fromBuffer(bytes);
+    const output = parent.outs[prevout.index];
+    if (parent.getId() !== txid || !output || (input.witnessUtxo &&
+        (input.witnessUtxo.value !== output.value || !Buffer.from(input.witnessUtxo.script).equals(Buffer.from(output.script)))))
+      throw new Error('P2MR payment input conflicts with its parent transaction');
+    parents.set(txid, bytes);
+    if (!input.nonWitnessUtxo) psbt.updateInput(index, { nonWitnessUtxo: bytes });
+  }
+}
+
 type OwnedPreparation = Readonly<{
-  account: Readonly<{ address: string; xpub: string }>;
+  account: Readonly<{
+    address: string;
+    xpub: string;
+    paymentSuite?: 'regtest-shrincs';
+    paymentProfile?: IKeyringAccountState['paymentProfile'];
+  }>;
   accountId: number;
   accountType: KeyringAccountType;
   read: SyscoinUtxoReadContext;
@@ -259,6 +292,8 @@ export function captureOwnedSyscoinRead(
   const account = Object.freeze({
     address: selected.address,
     xpub: selected.xpub,
+    ...(selected.paymentSuite && { paymentSuite: selected.paymentSuite }),
+    ...(selected.paymentProfile && { paymentProfile: selected.paymentProfile }),
   });
   const network = Object.freeze({ ...activeNetwork });
   const read = captureBlockbookRead(options, () => {
@@ -271,6 +306,8 @@ export function captureOwnedSyscoinRead(
       current.activeAccountType !== activeAccountType ||
       selected?.address !== account.address ||
       selected?.xpub !== account.xpub ||
+      selected?.paymentSuite !== account.paymentSuite ||
+      selected?.paymentProfile !== account.paymentProfile ||
       current.activeNetwork.kind !== network.kind ||
       current.activeNetwork.chainId !== network.chainId ||
       current.activeNetwork.slip44 !== network.slip44 ||
@@ -295,6 +332,12 @@ export function captureOwnedSyscoinRead(
       accountId: activeAccountId,
       accountType: activeAccountType,
       accountAddress: account.address,
+      ...(options.authorizeP2MRWatchPage && {
+        authorizeP2MRWatchPage: options.authorizeP2MRWatchPage,
+      }),
+      ...(options.getP2MRIssuedState && {
+        getP2MRIssuedState: options.getP2MRIssuedState,
+      }),
       ...(options.allocateUtxoAddress
         ? { allocateUtxoAddress: options.allocateUtxoAddress }
         : {}),
@@ -306,7 +349,11 @@ type GetUtxoAddress = (
   xpub: string,
   isChangeAddress: boolean
 ) => Promise<string>;
-type ReadOnlySigner = { main: any; getOwnedAddress?: GetUtxoAddress };
+type ReadOnlySigner = {
+  main: any;
+  getOwnedAddress?: GetUtxoAddress;
+  getPaymentWindows?: () => Promise<PaymentWindow[]>;
+};
 
 export class SyscoinTransactionsCore implements ISyscoinTransactions {
   // New separated transaction flow for better UX:
@@ -464,6 +511,49 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
     signer: any;
   }): Promise<Psbt> => await signer.sign(psbt);
 
+  private async paymentWindowUtxos(
+    read: SyscoinUtxoReadContext,
+    getWindows?: () => Promise<PaymentWindow[]>
+  ) {
+    if (!getWindows) throw new Error('Payment discovery unavailable');
+    const utxos: any[] = [];
+    const seen = new Set<string>();
+    for (const window of await getWindows()) {
+      read.assertCurrent();
+      const response = await syscoinjs.utils.fetchBackendUTXOS(
+        read.network.url,
+        window.descriptor,
+        undefined,
+        read.transport
+      );
+      read.assertCurrent();
+      const rows = Array.isArray(response) ? response : response?.utxos;
+      if (!Array.isArray(rows)) throw new Error('Invalid payment UTXO list');
+      const paths = new Map<string, string>();
+      for (const [branch, children] of [
+        window.receive,
+        window.change,
+      ].entries())
+        for (const child of children)
+          paths.set(child.address, `p2mr/${branch}/${child.index}`);
+      for (const row of rows) {
+        const path = paths.get(row?.address);
+        const outpoint = `${String(row?.txid ?? row?.txId).toLowerCase()}:${
+          row?.vout
+        }`;
+        if (
+          !path ||
+          (row.path !== undefined && row.path !== path) ||
+          seen.has(outpoint)
+        )
+          throw new Error('Invalid indexed payment UTXO');
+        seen.add(outpoint);
+        if (row.assetInfo == null) utxos.push({ ...row, path });
+      }
+    }
+    return filterExcludedUtxos({ utxos, assets: new Map() }, new Set());
+  }
+
   private createNativeSweepPSBT = async (
     {
       txOptions,
@@ -481,14 +571,17 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       excluded: ReadonlySet<string>;
     },
     main: any,
-    read: SyscoinUtxoReadContext
+    read: SyscoinUtxoReadContext,
+    paymentUtxos?: ReturnType<typeof filterExcludedUtxos>
   ): Promise<ISyscoinTransactionFeeQuote> => {
-    const raw = await syscoinjs.utils.fetchBackendUTXOS(
-      main.blockbookURL,
-      source,
-      undefined,
-      read.transport
-    );
+    const raw =
+      paymentUtxos ??
+      (await syscoinjs.utils.fetchBackendUTXOS(
+        main.blockbookURL,
+        source,
+        undefined,
+        read.transport
+      ));
     read.assertCurrent();
     const excludedNativeValues = new Map<string, unknown>();
     const rows = excluded.size
@@ -652,6 +745,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       main: any;
       excluded: ReadonlySet<string>;
       getOwnedAddress: GetUtxoAddress;
+      paymentUtxos?: ReturnType<typeof filterExcludedUtxos>;
     }
   ): Promise<ISyscoinTransactionFeeQuote> => {
     // Ensure RBF is enabled by default if not explicitly set
@@ -711,20 +805,23 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
             excluded,
           },
           main,
-          read
+          read,
+          owned.paymentUtxos
         );
       }
-      const fundingUtxos = excluded.size
-        ? filterExcludedUtxos(
-            await syscoinjs.utils.fetchBackendUTXOS(
-              main.blockbookURL,
-              sourceForUtxoLookup,
-              undefined,
-              read.transport
-            ),
-            excluded
-          )
-        : undefined;
+      const fundingUtxos =
+        owned.paymentUtxos || excluded.size
+          ? filterExcludedUtxos(
+              owned.paymentUtxos ??
+                (await syscoinjs.utils.fetchBackendUTXOS(
+                  main.blockbookURL,
+                  sourceForUtxoLookup,
+                  undefined,
+                  read.transport
+                )),
+              excluded
+            )
+          : undefined;
       read.assertCurrent();
       if (token && token.guid) {
         // Token transaction: use assetAllocationSend
@@ -811,6 +908,9 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
     // Blockbook's xpub token list (address -> path mapping), which reliably includes paths.
     const { activeAccountId, activeAccountType, accounts } = this.getState();
     const account = accounts[activeAccountType]?.[activeAccountId] as any;
+    if (account?.paymentProfile === 'shrincs-pending')
+      throw new Error('SHRINCS payments are pending network activation');
+    if (account?.paymentProfile === 'p2mr-hd-v1') return;
     const accountXpub = account?.xpub as string | undefined;
     const accountAddress = account?.address as string | undefined;
     const isSingleAddressImported =
@@ -988,7 +1088,8 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       if (this.secretLifetime === 'session')
         await this.prepareSoftwareSigningPaths(psbt, ownedRead);
       assertCurrent();
-      assertPsbtAccountScope(psbt, scope);
+      if (account.paymentProfile !== 'p2mr-hd-v1')
+        assertPsbtAccountScope(psbt, scope);
       const { hd } = this.getSigner();
       const signedPsbt = await this.signPSBTWithSigner({
         psbt,
@@ -1035,9 +1136,8 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       // Ensure RBF is enabled by default if not explicitly set
       const finalTxOptions = { rbf: true, ...txOptions };
       const preparation = this.captureOwnedRead(ownedRead);
-      const { main, getOwnedAddress } = this.getReadOnlySigner(
-        preparation.read
-      );
+      const { main, getOwnedAddress, getPaymentWindows } =
+        this.getReadOnlySigner(preparation.read);
       if (
         typeof getOwnedAddress !== 'function' ||
         main.blockbookURL !== preparation.read.network.url
@@ -1047,9 +1147,30 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
         ...preparation,
         main,
         getOwnedAddress,
+        paymentUtxos:
+          preparation.account.paymentProfile === 'p2mr-hd-v1'
+            ? await this.paymentWindowUtxos(preparation.read, getPaymentWindows)
+            : undefined,
         excluded: excludedOutpointIds(excludedOutpoints),
       };
+      if (owned.account.paymentProfile === 'p2mr-hd-v1' && token?.guid)
+        throw new Error('SHRINCS payments currently support native SYS only');
       const selectedToken = token ? { ...token } : token;
+      // Only the selected account can establish which opening a v2 address uses.
+      delete finalTxOptions.regtestShrincsPaymentAddress;
+      delete finalTxOptions.regtestShrincsPaymentAddresses;
+      if (
+        owned.paymentUtxos &&
+        owned.account.paymentSuite === 'regtest-shrincs'
+      )
+        finalTxOptions.regtestShrincsPaymentAddresses = [
+          ...new Set(owned.paymentUtxos.utxos.map((row) => row.address)),
+        ];
+      if (
+        owned.account.paymentSuite === 'regtest-shrincs' &&
+        owned.read.network.chainId === 31337
+      )
+        finalTxOptions.regtestShrincsPaymentAddress = owned.account.address;
       const { assetWhiteList } = finalTxOptions;
       if (assetWhiteList instanceof Map)
         finalTxOptions.assetWhiteList = new Map(assetWhiteList);
@@ -1088,6 +1209,10 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       );
 
       owned.read.assertCurrent();
+      if (owned.account.paymentSuite === 'regtest-shrincs') {
+        await attachRegtestPaymentParents(result.psbt, owned.read);
+        owned.read.assertCurrent();
+      }
       const quote = {
         fee: result.fee / 1e8,
         psbt: PsbtUtils.toPali(result.psbt), // Return UNSIGNED PSBT as JSON
@@ -1133,6 +1258,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
         }
         throw error;
       }
+      if (error.code === 'PAYMENTS_WATCH_PAGE_REQUIRED') throw error;
       // Wrap other errors
       throw {
         error: true,
@@ -1193,12 +1319,13 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
     const result = { ...PsbtUtils.toPali(psbtObj), assets: captured.assets };
     // Scope validation trims foreign hints. Validate a separate public copy so
     // the returned PSBT keeps all cosigner metadata for the existing flow.
-    assertPsbtAccountScope(PsbtUtils.fromPali(result, read.network), {
-      account,
-      accountId,
-      accountType,
-      network: read.network,
-    });
+    if (account.paymentProfile !== 'p2mr-hd-v1')
+      assertPsbtAccountScope(PsbtUtils.fromPali(result, read.network), {
+        account,
+        accountId,
+        accountType,
+        network: read.network,
+      });
     read.assertCurrent();
     return result;
   };

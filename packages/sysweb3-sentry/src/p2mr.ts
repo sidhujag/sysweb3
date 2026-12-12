@@ -15,10 +15,13 @@ import {
   uint,
   vector,
 } from './bytes.js';
-import type { SentryAuthorityKey } from './management-types.js';
+import type { SentryAuthorityKey, SentryShrincsOwnerCrypto } from './management-types.js';
 
 export type SentryP2MRRole = 'collateral' | 'owner' | 'voting' | 'payment';
 export const SENTRY_SLH_P2MR_LEAF_VERSION = 0xc2;
+export const SENTRY_SHRINCS_OWNER_SUITE = 0xc6;
+export const SENTRY_SHRINCS_OWNER_CONTEXT = 'SYS_SENTRY_SHRINCS_OWNER_V1';
+export const SYSCOIN_REGTEST_GENESIS = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
 export const PQ_FUNDING_LEAF_OFFSET = 2 + 4 + 32 + 32 + 4;
 export const PQ_FUNDING_VOTE_BYTES = PQ_FUNDING_LEAF_OFFSET + 1 + 32 + 7856;
 
@@ -67,15 +70,38 @@ export function sentryP2MRRoot(
   if (!Object.prototype.hasOwnProperty.call(rolePolicy, role))
     fail('INVALID_ROLE', 'Unknown P2MR authority role');
   const genesis = hashBytes(genesisHash, 'genesis hash');
+  if (leafVersion === SENTRY_SHRINCS_OWNER_SUITE) {
+    if (role !== 'owner' || genesisHash.toLowerCase() !== SYSCOIN_REGTEST_GENESIS)
+      fail('INVALID_ROLE', 'This owner suite requires a Syscoin regtest owner');
+    const key = fromHex(publicKey, 'SHRINCS owner public key', 48);
+    if (!nonzero(key)) fail('INVALID_KEY', 'Owner public key cannot be zero');
+    const commitment = taggedHash('Syscoin/SHRINCS/OwnerAuthority/v1', genesis, key);
+    const script = concat(Uint8Array.of(0x51), vector(genesis), vector(commitment), Uint8Array.of(0xac));
+    return rootWithSibling(taggedHash('TapLeaf', Uint8Array.of(0xc4), vector(script)));
+  }
+  const commitment = slhKeyCommitment(genesis, role, publicKey);
+  return authorityRoot(genesis, role, commitment, leafVersion);
+}
+
+function slhKeyCommitment(genesis: Uint8Array, role: SentryP2MRRole, publicKey: string): Uint8Array {
   const key = fromHex(publicKey, 'SLH public key', 32);
   if (!nonzero(key)) fail('INVALID_KEY', 'SLH public key cannot be zero');
   const policy = rolePolicy[role];
-  const commitment = taggedHash(
+  return taggedHash(
     'Syscoin/P2MR/SLH128s/' + policy.tag + '/v1',
     genesis,
     key
   );
-  return authorityRoot(genesis, role, commitment, leafVersion);
+}
+
+export function paymentP2MRKeyCommitment(genesisHash: string, publicKey: string): string {
+  return hex(slhKeyCommitment(hashBytes(genesisHash, 'genesis hash'), 'payment', publicKey));
+}
+
+export function paymentP2MRRootFromCommitment(genesisHash: string, commitmentHex: string): string {
+  const commitment = fromHex(commitmentHex, 'payment key commitment', 32);
+  if (!nonzero(commitment)) fail('INVALID_KEY', 'Payment key commitment cannot be zero');
+  return authorityRoot(hashBytes(genesisHash, 'genesis hash'), 'payment', commitment, SENTRY_SLH_P2MR_LEAF_VERSION);
 }
 
 /** Ordinary payment keys use a separate leaf and key commitment from Sentry keys. */
@@ -85,14 +111,48 @@ export function paymentP2MRRoot(genesisHash: string, publicKey: string): string 
 
 function paymentSpendLeaf(genesisHash: string, publicKey: string): Uint8Array {
   const genesis = hashBytes(genesisHash, 'genesis hash');
-  const key = fromHex(publicKey, 'SLH public key', 32);
-  if (!nonzero(key)) fail('INVALID_KEY', 'SLH public key cannot be zero');
-  const commitment = taggedHash(
-    'Syscoin/P2MR/SLH128s/PaymentKey/v1',
-    genesis,
-    key
-  );
+  const commitment = slhKeyCommitment(genesis, 'payment', publicKey);
   return concat(Uint8Array.of(0x53), vector(genesis), vector(commitment), Uint8Array.of(0xac));
+}
+
+const SHRINCS_BACKUP_PREFIX = 'sysshrincsdev1:';
+
+export function encodeRegtestShrincsBackup(seed: Uint8Array): string {
+  if (seed.length !== 48 || !nonzero(seed)) fail('INVALID_KEY', 'Invalid regtest SHRINCS seed');
+  const checksum = hash256(concat(text.encode(SHRINCS_BACKUP_PREFIX), seed));
+  return SHRINCS_BACKUP_PREFIX + hex(seed) + hex(checksum.subarray(0, 4));
+}
+
+export function decodeRegtestShrincsBackup(backup: string): Uint8Array {
+  if (!backup.startsWith(SHRINCS_BACKUP_PREFIX)) fail('INVALID_BACKUP', 'Unknown regtest SHRINCS backup');
+  const record = fromHex(backup.slice(SHRINCS_BACKUP_PREFIX.length), 'regtest SHRINCS backup', 52);
+  try {
+    const seed = record.subarray(0, 48);
+    const checksum = hash256(concat(text.encode(SHRINCS_BACKUP_PREFIX), seed));
+    if (!nonzero(seed) || !equal(checksum.subarray(0, 4), record.subarray(48)))
+      fail('INVALID_BACKUP', 'Invalid regtest SHRINCS backup');
+    return seed.slice();
+  } finally {
+    record.fill(0);
+  }
+}
+
+/** Opening for the opted-in Core regtest payment leaf. Genesis uses RPC order. */
+export function regtestShrincsPaymentOpening(genesisHash: string, publicKey: string) {
+  const genesis = hashBytes(genesisHash, 'genesis hash');
+  if (genesisHash.toLowerCase() !== '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194')
+    fail('INVALID_NETWORK', 'SHRINCS payment openings require the Syscoin regtest genesis');
+  const key = fromHex(publicKey, 'SHRINCS public key', 48);
+  if (!nonzero(key)) fail('INVALID_KEY', 'SHRINCS public key cannot be zero');
+  const commitment = taggedHash('Syscoin/P2MR/SHRINCS/PaymentKey/dev', genesis, key);
+  const script = concat(Uint8Array.of(0x53), vector(genesis), vector(commitment), Uint8Array.of(0xac));
+  const leaf = taggedHash('TapLeaf', Uint8Array.of(0xc4), vector(script));
+  return {
+    scriptPubKey: '5220' + rootWithSibling(leaf),
+    leafScript: hex(script),
+    leafHash: hex(leaf),
+    controlBlock: hex(concat(Uint8Array.of(0xc5), sibling)),
+  };
 }
 
 export function paymentP2MRLeafHash(genesisHash: string, publicKey: string): string {
@@ -109,6 +169,21 @@ export async function generateP2MRPaymentBackup(): Promise<{
     fail('UNAVAILABLE_RNG', 'Secure random number generator is unavailable');
   const seed = new Uint8Array(48);
   globalThis.crypto.getRandomValues(seed);
+  try {
+    return await p2mrPaymentBackupFromSeed(seed);
+  } finally {
+    seed.fill(0);
+  }
+}
+
+/** Encode a payment-only 48-byte SLH keygen seed as a Core purpose-8 backup. */
+export async function p2mrPaymentBackupFromSeed(input: Uint8Array): Promise<{
+  backup: string;
+  publicKey: string;
+}> {
+  if (!(input instanceof Uint8Array) || input.length !== 48)
+    fail('INVALID_KEY', 'Expected a 48-byte payment keygen seed');
+  const seed = input.slice();
   try {
     const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
     const key = slh_dsa_shake_128s.keygen(seed);
@@ -132,36 +207,50 @@ export async function generateP2MRPaymentBackup(): Promise<{
   }
 }
 
-/** Core's fixed payment backup. This record has no network field. */
-export async function decodeP2MRPaymentBackup(encoded: string): Promise<{
-  publicKey: string;
-  secretKey: string;
-}> {
+function readPaymentBackup(encoded: string): Uint8Array {
   const prefix = 'syspqkey1:';
   if (typeof encoded !== 'string' || !encoded.startsWith(prefix))
     fail('INVALID_BACKUP', 'Expected a Core P2MR payment backup');
   const record = fromHex(encoded.slice(prefix.length), 'Core payment backup', 107);
-  const secret = record.slice(39, 103);
-  const seed = secret.slice(0, 48);
+  if (hex(record.subarray(0, 7)) !== '5350514b010108' ||
+      !equal(hash256(record.subarray(0, 103)).subarray(0, 4), record.subarray(103))) {
+    record.fill(0);
+    fail('INVALID_BACKUP', 'Invalid Core P2MR payment backup');
+  }
+  if (!equal(record.subarray(7, 39), record.subarray(71, 103))) {
+    record.fill(0);
+    fail('INVALID_BACKUP', 'Core P2MR payment key does not match its backup');
+  }
+  return record;
+}
+
+/** Read the declared public key for input selection. Signing authenticates the root. */
+export function paymentP2MRBackupPublicKey(encoded: string): string {
+  const record = readPaymentBackup(encoded);
   try {
-    if (
-      hex(record.subarray(0, 7)) !== '5350514b010108' ||
-      hex(hash256(record.subarray(0, 103)).subarray(0, 4)) !== hex(record.subarray(103))
-    )
-      fail('INVALID_BACKUP', 'Invalid Core P2MR payment backup');
+    return hex(record.subarray(7, 39));
+  } finally {
+    record.fill(0);
+  }
+}
+
+/** Validate the Core payment key by regenerating its root from the secret seed. */
+export async function decodeP2MRPaymentBackup(encoded: string): Promise<{
+  publicKey: string;
+  secretKey: string;
+}> {
+  const record = readPaymentBackup(encoded);
+  try {
     const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
-    const derived = slh_dsa_shake_128s.keygen(seed);
+    const derived = slh_dsa_shake_128s.keygen(record.subarray(39, 87));
     try {
-      if (!equal(derived.secretKey, secret) ||
-          !equal(derived.publicKey, record.subarray(7, 39)))
+      if (!equal(derived.secretKey, record.subarray(39, 103)))
         fail('INVALID_BACKUP', 'Core P2MR payment key does not match its backup');
-      return { publicKey: hex(derived.publicKey), secretKey: hex(secret) };
+      return { publicKey: hex(derived.publicKey), secretKey: hex(derived.secretKey) };
     } finally {
       derived.secretKey.fill(0);
     }
   } finally {
-    seed.fill(0);
-    secret.fill(0);
     record.fill(0);
   }
 }
@@ -175,31 +264,39 @@ export async function signP2MRPaymentDigest(
   encodedBackup: string,
   genesisHash: string,
   digestHex: string,
-  hrp: string
+  hrp: string,
+  signLocally?: (secretKey: string, digest: string) => Promise<string>
 ): Promise<{
   address: string;
   publicKey: string;
   leafHash: string;
   witness: string[];
 }> {
-  const key = await decodeP2MRPaymentBackup(encodedBackup);
-  const secret = fromHex(key.secretKey, 'SLH payment secret', 64);
-  const digest = fromHex(digestHex, 'P2MR signing digest', 32);
+  const record = readPaymentBackup(encodedBackup);
   try {
+    const publicKey = hex(record.subarray(7, 39));
+    const digest = fromHex(digestHex, 'P2MR signing digest', 32);
+    const secret = record.subarray(39, 103);
+    const context = text.encode('SYS_P2MR_SLH128S_SPEND_V1');
     const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
-    const signature = slh_dsa_shake_128s.sign(digest, secret, {
-      context: text.encode('SYS_P2MR_SLH128S_SPEND_V1'),
-    });
-    const leaf = paymentSpendLeaf(genesisHash, key.publicKey);
+    let signature: Uint8Array;
+    if (signLocally) {
+      signature = fromHex(await signLocally(hex(secret), hex(digest)), 'P2MR signature', 7856);
+    } else {
+      signature = slh_dsa_shake_128s.sign(digest, secret, { context });
+    }
+    // Independent verification authenticates the backup root and the exact payment transcript.
+    if (!slh_dsa_shake_128s.verify(signature, digest, record.subarray(7, 39), { context }))
+      fail('INVALID_SIGNATURE', 'Invalid P2MR payment signature');
+    const leaf = paymentSpendLeaf(genesisHash, publicKey);
     return {
-      address: sentryP2MRAddress(paymentP2MRRoot(genesisHash, key.publicKey), hrp),
-      publicKey: key.publicKey,
-      leafHash: paymentP2MRLeafHash(genesisHash, key.publicKey),
-      witness: [hex(signature), key.publicKey, hex(leaf), hex(concat(Uint8Array.of(0xc3), sibling))],
+      address: sentryP2MRAddress(paymentP2MRRoot(genesisHash, publicKey), hrp),
+      publicKey: publicKey,
+      leafHash: paymentP2MRLeafHash(genesisHash, publicKey),
+      witness: [hex(signature), publicKey, hex(leaf), hex(concat(Uint8Array.of(0xc3), sibling))],
     };
   } finally {
-    secret.fill(0);
-    digest.fill(0);
+    record.fill(0);
   }
 }
 
@@ -224,6 +321,10 @@ function scriptRoot(script: Uint8Array, leafVersion: number): string {
     Uint8Array.of(checkSentryP2MRLeafVersion(leafVersion)),
     vector(script)
   );
+  return rootWithSibling(leaf);
+}
+
+function rootWithSibling(leaf: Uint8Array): string {
   const ordered = hex(leaf) < hex(sibling) ? [leaf, sibling] : [sibling, leaf];
   return hex(taggedHash('TapBranch', ...ordered));
 }
@@ -351,7 +452,8 @@ export function sentryP2MRRootFromAddress(
 /** Core keeps the master offline and derives distinct initial and successor signers. */
 export async function deriveSentryOwnerKey(
   masterHex: string,
-  path?: { proTxHash: string; keyVersion: number; nonce: string }
+  path?: { proTxHash: string; keyVersion: number; nonce: string },
+  options?: { scheme: 'shrincs-sha256'; crypto: SentryShrincsOwnerCrypto }
 ): Promise<SentryAuthorityKey> {
   const master = fromHex(masterHex, 'owner master', 64);
   let seed: Uint8Array | undefined;
@@ -376,17 +478,23 @@ export async function deriveSentryOwnerKey(
           hashBytes(path.nonce, 'owner derivation nonce')
         )
       : new Uint8Array();
-    const domain =
-      path?.keyVersion === 1
-        ? 'SYS_OWNER_WALLET_BOOTSTRAP_SLH_V1'
-        : path
-        ? 'SYS_OWNER_WALLET_SUCCESSOR_SLH_V1'
-        : 'SYS_OWNER_WALLET_INITIAL_SLH_V1';
+    const role = !path ? 'INITIAL' : path.keyVersion === 1 ? 'BOOTSTRAP' : 'SUCCESSOR';
+    const profile = options ? 'SHRINCS' : 'SLH';
+    if (options && (options.scheme !== 'shrincs-sha256' ||
+        !equal(master.subarray(32), hashBytes(SYSCOIN_REGTEST_GENESIS))))
+      fail('INVALID_NETWORK', 'SHRINCS owner derivation requires a regtest master');
+    const domain = 'SYS_OWNER_WALLET_' + role + '_' + profile + '_V1';
     seed = hmac(
       sha512,
       master.subarray(0, 32),
       concat(text.encode(domain), master.subarray(32), suffix)
     );
+    if (options) {
+      const publicKey = await options.crypto.derivePublicKey(seed.subarray(0, 48));
+      if (publicKey.length !== 48 || !nonzero(publicKey))
+        fail('INVALID_KEY', 'Invalid SHRINCS owner public key');
+      return { role: 'owner', scheme: options.scheme, publicKey: hex(publicKey), secretKey: hex(seed.subarray(0, 48)) };
+    }
     const { slh_dsa_shake_128s } = await import(
       '@noble/post-quantum/slh-dsa.js'
     );
@@ -403,4 +511,26 @@ export async function deriveSentryOwnerKey(
     seed?.fill(0);
     secret?.fill(0);
   }
+}
+
+/** The original portable payment backup recovers receive/0 and both private child branches. */
+export async function deriveP2MRPaymentChildBackup(
+  parentBackup: string, genesisHash: string, branch: 0 | 1, index: number
+): Promise<string> {
+  if ((branch !== 0 && branch !== 1) || !Number.isSafeInteger(index) || index < 0 || index >= 0x80000000)
+    fail('INVALID_KEY', 'Invalid payment child position');
+  const genesis = hex(fromHex(genesisHash, 'payment genesis', 32));
+  const shrincs = parentBackup.startsWith(SHRINCS_BACKUP_PREFIX);
+  if (shrincs && genesis !== SYSCOIN_REGTEST_GENESIS)
+    fail('INVALID_NETWORK', 'SHRINCS payment keys require regtest');
+  const secret = shrincs ? decodeRegtestShrincsBackup(parentBackup) : readPaymentBackup(parentBackup);
+  try {
+    if (branch === 0 && index === 0) return parentBackup;
+    const domain = text.encode(`PALI/P2MR/child/v1/${shrincs ? 'SHRINCS-SHA256-regtest' : 'SLH-DSA-SHAKE-128s'}/${genesis}/${branch === 0 ? 'receive' : 'change'}/${index}`);
+    const derived = hmac(sha512, shrincs ? secret : secret.subarray(39,87), domain);
+    try {
+      const seed = derived.subarray(0,48);
+      return shrincs ? encodeRegtestShrincsBackup(seed) : (await p2mrPaymentBackupFromSeed(seed)).backup;
+    } finally { derived.fill(0); }
+  } finally { secret.fill(0); }
 }

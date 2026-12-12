@@ -31,6 +31,7 @@ export {
   getSentryBoundRegistrationColdKeyCommitment,
   getSentryRegistrationColdKeyCommitment,
   buildSentryRegistrarUpdate,
+  sentryManagementFundingScript,
   buildSentryRevocation,
   buildSentryOperatorUpdate,
   validateSentryManagementRequest,
@@ -52,3 +53,5 @@ export {
   getSentryManagementCapabilities,
 } from './management.js';
 export * from './p2mr.js';
+
+export { parsePaymentWindow } from './payment-window.js';

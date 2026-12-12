@@ -64,6 +64,8 @@ export interface SentryGovernanceVoteRequest
 export interface SentryGovernanceVotingNode extends SentryGovernanceVoteNode {
   /** Registered Hash160 on legacy networks, raw voting P2MR root on PQ networks. */
   votingKeyId: string;
+  /** Current owner witness program in script byte order, required for PQ votes. */
+  ownerCommitment?: string;
   boundCollateral?: { coldKeyCommitment: string; bootstrapOwnerRoot: string };
   votingKeyVersion?: number;
   votingKeyActivatedHeight?: number;
@@ -143,6 +145,7 @@ function node(
           'valid',
           ...(signingBlock
             ? [
+                'ownerCommitment',
                 'boundCollateral',
                 'votingKeyVersion',
                 'votingKeyActivatedHeight',
@@ -199,6 +202,10 @@ function node(
         },
       }),
       votingKeyId: canonicalHash(n.votingKeyId, 'voting root'),
+      ownerCommitment: canonicalHash(
+        n.ownerCommitment,
+        'current owner commitment'
+      ),
       votingKeyVersion: version,
       votingKeyActivatedHeight: height,
       ownerEnrolledHeight,
@@ -502,6 +509,15 @@ export async function signSentryGovernanceVote(
     )
       fail('WRONG_KEY', 'Key does not match the registered voting root');
     if (
+      sentryP2MRRoot(
+        review.request.chain.genesisHash,
+        'owner',
+        key.publicKey,
+        SENTRY_SLH_P2MR_LEAF_VERSION
+      ) === n.ownerCommitment
+    )
+      fail('KEY_REUSE', 'The voting key exposes the current owner key');
+    if (
       n.boundCollateral &&
       sentryColdKeyCommitment(
         review.request.chain.genesisHash,
@@ -634,6 +650,12 @@ export async function verifySentryGovernanceVote(
             review.request.chain.genesisHash,
             hex(publicKey)
           ) === n.boundCollateral.coldKeyCommitment) ||
+        sentryP2MRRoot(
+          review.request.chain.genesisHash,
+          'owner',
+          hex(publicKey),
+          leafVersion
+        ) === n.ownerCommitment ||
         sentryP2MRRoot(
           review.request.chain.genesisHash,
           'voting',

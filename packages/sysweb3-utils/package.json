@@ -1,6 +1,6 @@
 {
   "name": "@sidhujag/sysweb3-utils",
-  "version": "1.1.283",
+  "version": "1.1.284",
   "description": "A helper for multi-chain accounts.",
   "main": "cjs/index.js",
   "types": "types/index.d.ts",
@@ -27,20 +27,20 @@
     "localTest": "yarn prebuild && yarn build && yarn build && yarn copy"
   },
   "dependencies": {
-    "@sidhujag/sysweb3-network": "2.0.1",
+    "@sidhujag/sysweb3-network": "2.0.2",
     "bech32": "^2.0.0",
     "crypto-js": "^4.1.1",
     "ethers": "^6.17.0"
   },
   "peerDependencies": {
-    "syscoinjs-lib": "^1.0.275 || ^2.0.0"
+    "syscoinjs-lib": "git+https://github.com/syscoin/syscoinjs-lib.git#2e7cdefe82518a713bead24c6837ff581014a9e0"
   },
   "devDependencies": {
     "@types/crypto-js": "^4.1.1",
     "@types/node": "^17.0.23",
     "jest": "^29.7.0",
     "rimraf": "^6.1.2",
-    "syscoinjs-lib": "2.0.0",
+    "syscoinjs-lib": "git+https://github.com/syscoin/syscoinjs-lib.git#2e7cdefe82518a713bead24c6837ff581014a9e0",
     "typescript": "^5.3.3"
   }
 }
