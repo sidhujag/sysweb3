@@ -24,6 +24,15 @@ export interface SentryNodeState {
   nevmAddress: string;
   globalKeyVersion?: number;
   pqRecord?: SentryPQRecord;
+  /** Current owner record from the confirmed parent state. */
+  pqOwnerRecord?: {
+    commitment: string;
+    derivationNonce?: string;
+    leafVersion?: number;
+    keyVersion: number;
+    activatedHeight: number;
+  };
+  boundCollateral?: { coldKeyCommitment: string; bootstrapOwnerRoot: string };
   collateralOutpoint?: { txid: string; vout: number };
 }
 
@@ -36,6 +45,8 @@ export interface SentryOperationRequest {
 
 /** This context belongs to the wallet. Do not accept it from a dapp. */
 export interface SentryReviewContext {
+  /** Independently resolved preparation status for the next block. */
+  allowOwnerPreparation?: boolean;
   chain: SentryChain;
   node: SentryNodeState;
   previousTransactions: string[];

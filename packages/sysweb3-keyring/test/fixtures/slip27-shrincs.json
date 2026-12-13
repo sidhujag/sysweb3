@@ -1,0 +1,230 @@
+{
+  "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "passphrase": "",
+  "vectors": [
+    {
+      "coin": 1,
+      "account": 0,
+      "branch": 0,
+      "index": 0,
+      "entropy48": "f124e9669e90a3a89f64eeb90c5b3edd01214fe209fad137656e73b21e51dc20e74b16476217204d102dacda9b0900c4"
+    },
+    {
+      "coin": 1,
+      "account": 0,
+      "branch": 0,
+      "index": 1,
+      "entropy48": "b4d0f9390fa510673f861acb81a7d629dde4555b5c6e8ac8d321f34ce9c8e6d46855fe64bc03c8b48912725f63f89f02"
+    },
+    {
+      "coin": 1,
+      "account": 0,
+      "branch": 0,
+      "index": 20,
+      "entropy48": "7a9360436af758210f198222897e0b5496e4db77b252b5cab93dcce8cd261f84c400d31ca06f448a10f0ad37399aa35f"
+    },
+    {
+      "coin": 1,
+      "account": 0,
+      "branch": 0,
+      "index": 2147483647,
+      "entropy48": "a718ecbc7f9d5cdfb6671b98083fc69b52119ac3feb4b138bcffa5b4290bbec2e76d8b76b2040ae42c0efb8d39da6dd6"
+    },
+    {
+      "coin": 1,
+      "account": 0,
+      "branch": 1,
+      "index": 0,
+      "entropy48": "e3b6d5fbc2b86007e26c6ca61dfea15b234ed7d1daecc0b724e702132fe350111c2144d91aeb2faa32ed655cb342a21f"
+    },
+    {
+      "coin": 1,
+      "account": 0,
+      "branch": 1,
+      "index": 1,
+      "entropy48": "016126612e5458ccc0def089ca0464ef09502db939695f3a6edac8bcb229dc5c20291a386de91bc295ee0d0acf4fc182"
+    },
+    {
+      "coin": 1,
+      "account": 0,
+      "branch": 1,
+      "index": 20,
+      "entropy48": "443ffb631b00bf0185af4f81954a5a391d2c60fc301e88f26648544363be2a0a3b8b9f6c8e0c4b1d5a945692dc14daec"
+    },
+    {
+      "coin": 1,
+      "account": 0,
+      "branch": 1,
+      "index": 2147483647,
+      "entropy48": "6f747d55a23b413ab2ebe3273d8d162a9bd5cf347655fe4d76d3bbc7e7dfb32183f43a567c849c8bb95c291e7cb77751"
+    },
+    {
+      "coin": 1,
+      "account": 1,
+      "branch": 0,
+      "index": 0,
+      "entropy48": "7c04e98b0f04f51bb3c012681639b81efc2da99a4374cbe721809a2b6cd594a1917ed9959ddc619db02719477fc48a9c"
+    },
+    {
+      "coin": 1,
+      "account": 1,
+      "branch": 0,
+      "index": 1,
+      "entropy48": "7816c0d5aaa89e7bfdaa90cb20c8122c7b0a3bf4d378c223888637b39338fb69fee681701fc395fb863d031d96f7bafe"
+    },
+    {
+      "coin": 1,
+      "account": 1,
+      "branch": 0,
+      "index": 20,
+      "entropy48": "3247c496558b3a4d18a60be715a8a37b1ea871d9e0a41e40dc7fac495ac70d8ac65b0f405ea0d20b69c8a029f8b82599"
+    },
+    {
+      "coin": 1,
+      "account": 1,
+      "branch": 0,
+      "index": 2147483647,
+      "entropy48": "52773c0f729aae0f0442e50405e70d9d8dde1d3308c1f5d88914e0a6e11bc762365013d6fd8736442838b6409db7482d"
+    },
+    {
+      "coin": 1,
+      "account": 1,
+      "branch": 1,
+      "index": 0,
+      "entropy48": "8832c633217dadb169ac64c51b1a0a3c8406e7c807604dae681b3b11a4984cefedb41db24d47cfbfdcb844c0787c630c"
+    },
+    {
+      "coin": 1,
+      "account": 1,
+      "branch": 1,
+      "index": 1,
+      "entropy48": "505420832a2118e7e1225115ebc658efa7f122dc6d66dcf01f8a2016c00ff6f228764e0cf4d51fdcf003dff914d767b5"
+    },
+    {
+      "coin": 1,
+      "account": 1,
+      "branch": 1,
+      "index": 20,
+      "entropy48": "44830125719f6fc5253554cb5e6aefa23b73b1ad837f880999fdce381bde1e82f6f19301e856d01f210370321ba26e3a"
+    },
+    {
+      "coin": 1,
+      "account": 1,
+      "branch": 1,
+      "index": 2147483647,
+      "entropy48": "7a3ad51ef707a1e9ac9a2d09e00e46f63626f4c830e5f8d5fb63acdce24bf36c289a026ae44d828accb19a13619645ec"
+    },
+    {
+      "coin": 57,
+      "account": 0,
+      "branch": 0,
+      "index": 0,
+      "entropy48": "577b522471f00cf30a9f150f64b9662cae62aec0c98422d2f7daf289d9d0bf8013cf1ca208012c39263a83a6c14f41da"
+    },
+    {
+      "coin": 57,
+      "account": 0,
+      "branch": 0,
+      "index": 1,
+      "entropy48": "d9d2f987f9def4e25f37d675ae08845bc8d0bfc3d00fbdbb77637d1a373dd6845ab10fb506338e77cde4904999031276"
+    },
+    {
+      "coin": 57,
+      "account": 0,
+      "branch": 0,
+      "index": 20,
+      "entropy48": "3e66f49fda88b2cc648a5a7848d9a7cf1f4e25878421bc14a860f175bc9e87efb4c03e8f3e680bdf459aa1015adc3f2a"
+    },
+    {
+      "coin": 57,
+      "account": 0,
+      "branch": 0,
+      "index": 2147483647,
+      "entropy48": "9abecb4f8c41cd64bfe24078fd274354df99072a642452a9de2ff3cab9f6f8d1f85f40c4ae28d981c6f3d371b7f4ee50"
+    },
+    {
+      "coin": 57,
+      "account": 0,
+      "branch": 1,
+      "index": 0,
+      "entropy48": "8100b84f4b11d3c2641e648d9e180b26c7f0a061ffbd4876312331037c48974104b95bf151a508b9d3b2559589e39589"
+    },
+    {
+      "coin": 57,
+      "account": 0,
+      "branch": 1,
+      "index": 1,
+      "entropy48": "55be3004b94f55d3056057e86963812e5d7dab7dcbfcbcf8d6532bcdd79020767207c0d2efa6302b5a5c6cc32ddeb427"
+    },
+    {
+      "coin": 57,
+      "account": 0,
+      "branch": 1,
+      "index": 20,
+      "entropy48": "d4c34ec0577ec3eb9b5186899bab84557affcb17d477f4300646c07d6fb0966e9aa85c8a25b038f3cdfd7fb5c6736fa8"
+    },
+    {
+      "coin": 57,
+      "account": 0,
+      "branch": 1,
+      "index": 2147483647,
+      "entropy48": "c7bc0649222ac264732577b2740d697f17a31cc0959940f9d19f23f0f54c97c6088d8101fc720ff9cefdc04ccdecf19f"
+    },
+    {
+      "coin": 57,
+      "account": 1,
+      "branch": 0,
+      "index": 0,
+      "entropy48": "34260c11d84710e55648cdbddc590942ad72eeeb23ff455cf1db5a0e65acc1db42a2a5d52ff17957f8f8d3cff58dde45"
+    },
+    {
+      "coin": 57,
+      "account": 1,
+      "branch": 0,
+      "index": 1,
+      "entropy48": "9852d2c04e56c7cb2941b4fc73f71913b4f905232cd073af02b641cc88e8dc6afc284e668ce9679b47ed814020456e47"
+    },
+    {
+      "coin": 57,
+      "account": 1,
+      "branch": 0,
+      "index": 20,
+      "entropy48": "0f6d70f2a29db07a2cf3ce30859ad95d6063250b138587b58919984e2b5939c32b8b9ebb8de8cd072371c9af50f0d1e7"
+    },
+    {
+      "coin": 57,
+      "account": 1,
+      "branch": 0,
+      "index": 2147483647,
+      "entropy48": "c6a2bfa2ab35b4d15f81ef78ee4ca52042b7831a81b3c6c35e8f04a3deb4f5b2e503c2c10732dec4b13eb630737fc694"
+    },
+    {
+      "coin": 57,
+      "account": 1,
+      "branch": 1,
+      "index": 0,
+      "entropy48": "7849ec830d327f2239f0318a05943fdfac1fb6cc3dab68571d25e4c8c3cd4980c6b92d2a1df4bb584c18540a1fb88cb9"
+    },
+    {
+      "coin": 57,
+      "account": 1,
+      "branch": 1,
+      "index": 1,
+      "entropy48": "55487eb6541c23a3e6b0355f2777885e5283afa286591d37fc0f596f27fc67e6675159429d923fdbea8ab2c89522f7af"
+    },
+    {
+      "coin": 57,
+      "account": 1,
+      "branch": 1,
+      "index": 20,
+      "entropy48": "ec429988e61ef512c3843799429be1fda5700ece8134f7edf5029aeb90d0bb48499db42d1bc663b91190b2be2a5949db"
+    },
+    {
+      "coin": 57,
+      "account": 1,
+      "branch": 1,
+      "index": 2147483647,
+      "entropy48": "e8e1c69b6d467bd3b66ab61b7ab41e4ae9791866e509aabb7adcccd26d748855ba7a3b89dcf8db2369970630187ea935"
+    }
+  ]
+}

@@ -6,6 +6,11 @@ import {
 import { encodeTransaction } from '../dist/codec.js';
 import { hex } from '../dist/bytes.js';
 
+export const PQ_OWNER = {
+  commitment: 'a7'.repeat(32),
+  keyVersion: 1,
+  activatedHeight: 100,
+};
 export const BLS_SK = '00'.repeat(31) + '01';
 export const GENESIS = '12'.repeat(32);
 export const PRO_TX = '23'.repeat(32);
@@ -13,7 +18,7 @@ export const PAYOUT = '0014' + '34'.repeat(20);
 export const OLD_NEVM = '0x' + '45'.repeat(20);
 export const NEW_NEVM = '0x' + '56'.repeat(20);
 
-export function previousTransaction() {
+export function previousTransaction(scriptHex = PAYOUT) {
   // Synthetic coinbase funding fixture. Its hash is computed from the bytes,
   // not supplied as an unauthenticated amount alongside the service request.
   return hex(
@@ -29,7 +34,7 @@ export function previousTransaction() {
           witness: [],
         },
       ],
-      outputs: [{ valueSatoshis: '1000000', scriptHex: PAYOUT }],
+      outputs: [{ valueSatoshis: '1000000', scriptHex }],
     })
   );
 }

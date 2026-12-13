@@ -4,8 +4,8 @@
  * **NOTE:**
  * 👉 This file should not use any 3rd party dependency
  */
-const { writeFileSync, copyFileSync, statSync, existsSync } = require('fs');
-const { resolve, basename } = require('path');
+const { writeFileSync, copyFileSync, existsSync } = require('fs');
+const { resolve } = require('path');
 
 main();
 
@@ -16,38 +16,16 @@ function main() {
 
   const distPackageJson = createDistPackageJson(packageJson);
 
-  const cpFiles = ['README.md', 'CHANGELOG.md', 'LICENSE.md', '.npmignore']
-    .map((file) => resolve(projectRoot, file))
-    .filter((file) => existsSync(file));
-
-  cp(cpFiles, distPath);
-
-  writeFileSync(resolve(distPath, 'package.json'), distPackageJson);
-}
-
-/**
- *
- * @param {string[]|string} source
- * @param {string} target
- */
-function cp(source, target) {
-  const isDir = statSync(target).isDirectory();
-
-  if (isDir) {
-    if (!Array.isArray(source)) {
-      throw new Error(
-        'if <target> is directory you need to provide source as an array'
-      );
+  for (const name of ['README.md', 'CHANGELOG.md', 'LICENSE.md', '.npmignore']) {
+    let source = resolve(projectRoot, name);
+    // The core and utils packages track readme.md on case-sensitive filesystems.
+    if (name === 'README.md' && !existsSync(source)) {
+      source = resolve(projectRoot, 'readme.md');
     }
-
-    source.forEach((file) =>
-      copyFileSync(file, resolve(target, basename(file)))
-    );
-
-    return;
+    if (existsSync(source)) copyFileSync(source, resolve(distPath, name));
   }
 
-  copyFileSync(/** @type {string} */ (source), target);
+  writeFileSync(resolve(distPath, 'package.json'), distPackageJson);
 }
 
 /**

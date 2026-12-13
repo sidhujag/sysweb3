@@ -1,0 +1,432 @@
+import { INetworkType } from '@sidhujag/sysweb3-network';
+import { SHRINCS_WORKER_BASE64 } from '@sidhujag/sysweb3-sentry/shrincs-worker-bytes';
+import { Psbt, Transaction } from 'bitcoinjs-lib';
+import * as syscoinjs from 'syscoinjs-lib';
+
+import {
+  derivePaymentSuccessor,
+  derivePaymentWindow,
+  paymentP2MRNetwork,
+  signPaymentWindowPsbt,
+  verifySavedShrincsWindow,
+} from '../src/payment-p2mr';
+import { Slip27PaymentAccount } from '../src/payment-slip27';
+import { readPaymentSuccessor } from '../src/payment-successor';
+import { buildPaymentSuccessorQuote } from '../src/payment-successor-quote';
+import { SyscoinTransactionsCore } from '../src/transactions/syscoin-core';
+import { KeyringAccountType } from '../src/types';
+import { PsbtUtils } from '../src/utils/psbt';
+
+type Wasm = {
+  memory: WebAssembly.Memory;
+  seed_address(): number;
+  digest_address(): number;
+  signature_address(): number;
+  public_address(): number;
+  run_payment(sign: number, domain: number): number;
+  verify_payment(domain: number): number;
+};
+
+const shrincsModule = WebAssembly.compile(
+  Buffer.from(SHRINCS_WORKER_BASE64, 'base64')
+);
+const load = async () =>
+  (await WebAssembly.instantiate(await shrincsModule))
+    .exports as unknown as Wasm;
+const fixtureMnemonic =
+  'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+const current = () => undefined;
+
+test.each([
+  [57, 57, 'main', 'sys'],
+  [5700, 1, 'test', 'tsys'],
+] as const)(
+  'derives and signs a phrase-backed public stateless payment on %i',
+  async (chainId, slip44, chain, currency) => {
+    const source = Slip27PaymentAccount.fromMnemonic(
+      fixtureMnemonic,
+      slip44,
+      0
+    );
+    const network = {
+      kind: INetworkType.Syscoin,
+      chainId,
+      slip44,
+      currency,
+      label: 'fixture',
+      url: 'https://fixture.invalid',
+    };
+    const { genesisHash } = paymentP2MRNetwork(network);
+    const ready = {
+      chain,
+      blocks: 700,
+      p2mr: {
+        genesisHash,
+        nextBlockHeight: 701,
+        preparationActive: true,
+        shrincsPaymentActive: true,
+        paymentSignatureSuite: 'shrincs-sha256-v1',
+      },
+    };
+    const begin = async (key: string, digest?: string) => {
+      const wasm = await load();
+      try {
+        const memory = new Uint8Array(wasm.memory.buffer);
+        memory.set(Buffer.from(key, 'hex'), wasm.seed_address());
+        if (digest !== undefined)
+          memory.set(Buffer.from(digest, 'hex'), wasm.digest_address());
+        expect(wasm.run_payment(digest === undefined ? 0 : 1, 0)).toBe(1);
+        const output = Buffer.from(wasm.memory.buffer);
+        const offset =
+          digest === undefined
+            ? wasm.public_address()
+            : wasm.signature_address();
+        return output
+          .subarray(offset, offset + (digest === undefined ? 48 : 5777))
+          .toString('hex');
+      } finally {
+        new Uint8Array(wasm.memory.buffer).fill(0);
+      }
+    };
+    const sign = jest.fn((key: string, digest: string) => begin(key, digest));
+    const requestCompact = jest.fn(async () => {
+      throw Error('Unexpected compact signing');
+    });
+    const verify = jest.fn(
+      async (key: string, digest: string, signature: string) => {
+        const wasm = await load();
+        const memory = new Uint8Array(wasm.memory.buffer);
+        memory.set(Buffer.from(key, 'hex'), wasm.public_address());
+        memory.set(Buffer.from(digest, 'hex'), wasm.digest_address());
+        memory.set(Buffer.from(signature, 'hex'), wasm.signature_address());
+        return wasm.verify_payment(0) === 1;
+      }
+    );
+    const ports = {
+      readPublicShrincsPaymentStatus: async () => ready,
+      deriveRegtestShrincsPaymentPublicKey: (key: string) => begin(key),
+      signRegtestShrincsPayment: sign,
+      verifyRegtestShrincsPayment: verify,
+      signFreshRegtestShrincsPayment: requestCompact,
+    };
+    try {
+      const page = await derivePaymentWindow(
+        source,
+        network,
+        { receiveStart: 0, changeStart: 0, count: 1 },
+        ports,
+        current
+      );
+      const offline = {
+        deriveRegtestShrincsPaymentPublicKey:
+          ports.deriveRegtestShrincsPaymentPublicKey,
+      };
+      expect(
+        await verifySavedShrincsWindow(
+          source,
+          network,
+          page.descriptor,
+          offline,
+          current
+        )
+      ).toBe(true);
+      expect(
+        await verifySavedShrincsWindow(
+          source,
+          network,
+          page.descriptor.replace(page.change[0]!.root, 'ab'.repeat(32)),
+          offline,
+          current
+        )
+      ).toBe(false);
+      expect(
+        await verifySavedShrincsWindow(
+          source,
+          network,
+          page.descriptor.replace(page.receive[0]!.root, 'cd'.repeat(32)),
+          offline,
+          current
+        )
+      ).toBe(false);
+      expect(
+        await verifySavedShrincsWindow(
+          source,
+          network,
+          'invalid',
+          offline,
+          current
+        )
+      ).toBe(false);
+      await expect(
+        verifySavedShrincsWindow(
+          source,
+          { ...network, chainId: 31337 },
+          page.descriptor,
+          offline,
+          current
+        )
+      ).rejects.toThrow('supported Syscoin');
+      expect(page.receive[0]!.address).toMatch(
+        new RegExp('^' + currency + '1z')
+      );
+      const parent = new Transaction();
+      parent.addInput(Buffer.alloc(32, 7), 0);
+      parent.addOutput(
+        Buffer.from('5220' + page.receive[0]!.root, 'hex'),
+        100000n
+      );
+      const psbt = new Psbt();
+      psbt.setVersion(2);
+      psbt.addInput({
+        hash: parent.getHash(),
+        index: 0,
+        nonWitnessUtxo: parent.toBuffer(),
+      });
+      psbt.addOutput({
+        script: Buffer.from('5220' + page.change[0]!.root, 'hex'),
+        value: 90000n,
+      });
+      const sysNetwork =
+        chainId === 57
+          ? syscoinjs.utils.syscoinNetworks.mainnet
+          : syscoinjs.utils.syscoinNetworks.testnet;
+      const main = new syscoinjs.SyscoinJSLib(null, network.url, sysNetwork);
+      const estimate = jest.spyOn(main, 'createTransaction');
+      const hd = KeyringAccountType.HDAccount;
+      let feeStatus: unknown = ready;
+      let quotePortEnabled = false;
+      const retainPreview = jest.fn();
+      const transactions = new SyscoinTransactionsCore(
+        () => {
+          throw Error('Fee review used the signer');
+        },
+        () => ({
+          main,
+          getOwnedAddress: async () => page.change[0]!.address,
+          getPaymentWindows: async () => [page],
+          getPublicPaymentFeeStatus: async () => feeStatus,
+          ...(quotePortEnabled && {
+            paymentSuccessorQuote: {
+              minimumChangeSatoshis: 1000n,
+              freshNonce: () => '98'.repeat(16),
+              derive: (
+                seed: Parameters<
+                  Parameters<typeof buildPaymentSuccessorQuote>[1]['derive']
+                >[0]
+              ) =>
+                derivePaymentSuccessor(source, network, seed, ports, current),
+              retainPreview,
+            },
+          }),
+        }),
+        () => ({
+          accounts: {
+            HDAccount: {
+              0: {
+                id: 0,
+                address: page.receive[0]!.address,
+                xpub: page.descriptor,
+                paymentProfile: 'p2mr-hd-v1',
+              },
+            },
+            Imported: {},
+            Ledger: {},
+            Trezor: {},
+          } as any,
+          activeAccountId: 0,
+          activeAccountType: hd,
+          activeNetwork: network,
+        }),
+        {},
+        () => current,
+        'session',
+        current
+      );
+      const transport = {
+        signal: new AbortController().signal,
+        assertCurrent: current,
+        fetch: jest.fn(async (args: RequestInfo | URL) => {
+          const path = new URL(String(args)).pathname;
+          if (
+            path.startsWith('/api/v2/utxo/') &&
+            decodeURIComponent(path.slice(13)) === page.descriptor
+          )
+            return Response.json([
+              {
+                txid: parent.getId(),
+                vout: 0,
+                value: '100000',
+                address: page.receive[0]!.address,
+                confirmations: 1,
+              },
+            ]);
+          if (path === '/api/v2/tx/' + parent.getId())
+            return Response.json({ hex: parent.toHex() });
+          throw Error('Unexpected fixture request: ' + path);
+        }),
+      };
+      const request = {
+        amount: '0.0009',
+        receivingAddress: page.change[0]!.address,
+        feeRate: 0.00000001,
+        txOptions: {
+          shrincsPayment: { status: null, addresses: ['caller-supplied'] },
+        },
+      };
+      feeStatus = undefined;
+      await expect(
+        transactions.getEstimateSysTransactionFee(request, transport)
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/matched payment profile/),
+      });
+      expect(transport.fetch).not.toHaveBeenCalled();
+      feeStatus = ready;
+      const quote = await transactions.getEstimateSysTransactionFee(
+        request,
+        transport
+      );
+      expect(quote.fee).toBeGreaterThan(0);
+      expect(transport.fetch).toHaveBeenCalledWith(
+        network.url + '/api/v2/utxo/' + encodeURIComponent(page.descriptor),
+        expect.objectContaining({ signal: transport.signal })
+      );
+      expect(transport.fetch).toHaveBeenCalledWith(
+        network.url + '/api/v2/tx/' + parent.getId(),
+        expect.objectContaining({ signal: transport.signal })
+      );
+      expect(estimate.mock.calls[0][0].shrincsPayment).toEqual({
+        status: ready,
+        addresses: [page.receive[0]!.address],
+      });
+      estimate.mockRestore();
+
+      // Exercise the actual ordinary SDK Send quote. Host-only enrollment
+      // material is not threaded through transaction options or the UI quote.
+      const withChange = {
+        ...request,
+        amount: '0.0007',
+        receivingAddress: page.receive[0]!.address,
+      };
+      const base = await transactions.getEstimateSysTransactionFee(
+        withChange,
+        transport
+      );
+      quotePortEnabled = true;
+      const rotated = await transactions.getEstimateSysTransactionFee(
+        withChange,
+        transport
+      );
+      expect(Math.round((rotated.fee - base.fee) * 1e8)).toBe(35);
+      expect(rotated).not.toHaveProperty('successor');
+      expect(retainPreview).toHaveBeenCalledTimes(1);
+      const authenticated = PsbtUtils.fromPali(rotated.psbt, network);
+      const rotatedTx = Transaction.fromBuffer(
+        authenticated.data.globalMap.unsignedTx.toBuffer()
+      );
+      expect(
+        readPaymentSuccessor(
+          rotatedTx,
+          retainPreview.mock.calls[0]![0],
+          genesisHash
+        )?.nonce
+      ).toBe('98'.repeat(16));
+      expect(sign).not.toHaveBeenCalled();
+
+      const untouched = psbt.toHex();
+      const stopped = {
+        ...ports,
+        readPublicShrincsPaymentStatus: async () => ({
+          ...ready,
+          p2mr: { ...ready.p2mr, nextBlockHeight: 702 },
+        }),
+      };
+      await expect(
+        signPaymentWindowPsbt(
+          psbt,
+          source,
+          page.descriptor,
+          network,
+          stopped,
+          current
+        )
+      ).rejects.toThrow(/release capability/);
+      expect(psbt.toHex()).toBe(untouched);
+      expect(sign).not.toHaveBeenCalled();
+
+      const signed = await signPaymentWindowPsbt(
+        psbt,
+        source,
+        page.descriptor,
+        network,
+        ports,
+        current,
+        undefined,
+        0
+      );
+      const witness = signed.extractTransaction().ins[0]!.witness;
+      expect(witness[0]).toHaveLength(5777);
+      expect(witness[0]![0]).toBe(0xff);
+      expect(witness[1]).toHaveLength(48);
+      expect(witness[3]![0]).toBe(0xc5);
+      expect(verify).toHaveBeenCalledTimes(1);
+      expect(requestCompact).not.toHaveBeenCalled();
+
+      const original = retainPreview.mock.calls[0]![0].vout;
+      const receive = rotatedTx.outs.findIndex(({ script }) =>
+        Buffer.from(script).equals(Buffer.from(parent.outs[0]!.script))
+      );
+      const deposit = new Transaction();
+      deposit.addInput(Buffer.alloc(32, 9), 0);
+      deposit.addOutput(rotatedTx.outs[original]!.script, 100000n);
+      const reserve = jest.fn(async () => undefined);
+      const complete = (partial: Psbt) =>
+        signPaymentWindowPsbt(
+          partial,
+          source,
+          page.descriptor,
+          network,
+          ports,
+          current,
+          undefined,
+          undefined,
+          [],
+          { reserve, signReserved: requestCompact }
+        );
+
+      // A finalized successor is irrelevant to the ordinary receive output,
+      // but its parent is the only recovery marker for the later deposit.
+      for (const [other, index] of [
+        [rotatedTx, receive],
+        [deposit, 0],
+      ] as const) {
+        const mixed = new Psbt();
+        mixed.addInput({
+          hash: rotatedTx.getHash(),
+          index: original,
+          nonWitnessUtxo: rotatedTx.toBuffer(),
+        });
+        mixed.addInput({
+          hash: other.getHash(),
+          index,
+          nonWitnessUtxo: other.toBuffer(),
+        });
+        mixed.addOutput({ script: psbt.txOutputs[0]!.script, value: 90000n });
+        const reference = await complete(mixed.clone());
+        const finalized = reference.data.inputs[0]!.finalScriptWitness!;
+        mixed.updateInput(0, { finalScriptWitness: finalized });
+        sign.mockClear();
+        reserve.mockClear();
+        await complete(mixed);
+        expect(sign).toHaveBeenCalledTimes(1);
+        expect(reserve).not.toHaveBeenCalled();
+        expect(mixed.data.inputs[0]!.finalScriptWitness).toEqual(finalized);
+        const signature = mixed.extractTransaction().ins[1]!.witness[0]!;
+        expect(signature).toHaveLength(5777);
+        expect(signature[0]).toBe(0xff);
+      }
+    } finally {
+      source.destroy();
+    }
+  },
+  15000
+);

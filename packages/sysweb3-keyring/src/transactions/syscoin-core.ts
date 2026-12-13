@@ -4,11 +4,12 @@ import {
 } from '@sidhujag/sysweb3-network';
 import { verifyOwnedUtxoRpc } from '@sidhujag/sysweb3-network/cjs/ownedUtxoRpc.js';
 import { ITxid } from '@sidhujag/sysweb3-utils';
-import { Psbt } from 'bitcoinjs-lib';
+import { Psbt, Transaction } from 'bitcoinjs-lib';
 import * as syscoinjs from 'syscoinjs-lib';
 // import { BIP_84, ONE_HUNDRED_MILLION, SYSCOIN_BASIC_FEE } from 'utils';
 
 import { formatUnits } from '../ethers-v6';
+import { buildPaymentSuccessorQuote } from '../payment-successor-quote';
 import {
   ISyscoinTransactions,
   ISyscoinTransactionFeeQuote,
@@ -17,6 +18,7 @@ import {
   type SyscoinOwnedReadOptions,
   type SyscoinOwnedSubmissionOptions,
   type SyscoinRetainedSubmissionOptions,
+  IKeyringAccountState,
 } from '../types';
 import {
   ExcludedOutpoint,
@@ -32,6 +34,7 @@ import {
 } from '../utils/psbt-account-scope';
 import { utxoFeeRateUnits } from '../utils/utxo-fee-rate';
 
+import type { PaymentWindow } from '../payment-window';
 import type { SyscoinHDSigner } from '../signers';
 import type { INetwork } from '@sidhujag/sysweb3-network';
 
@@ -226,11 +229,69 @@ export type SyscoinUtxoReadContext = Readonly<{
   accountId: number;
   accountType: KeyringAccountType;
   accountAddress: string;
+  retainPaymentSuccessorPreview?: SyscoinOwnedReadOptions['retainPaymentSuccessorPreview'];
+  reservePaymentSuccessor?: SyscoinOwnedReadOptions['reservePaymentSuccessor'];
+  withPaymentSuccessorDerivation?: SyscoinOwnedReadOptions['withPaymentSuccessorDerivation'];
+  discoverCompactOutputs?: SyscoinOwnedReadOptions['discoverCompactOutputs'];
+  getPaymentSuccessorOrigin?: SyscoinOwnedReadOptions['getPaymentSuccessorOrigin'];
   allocateUtxoAddress?: SyscoinOwnedReadOptions['allocateUtxoAddress'];
+  getP2MRIssuedState?: SyscoinOwnedReadOptions['getP2MRIssuedState'];
+  authorizeP2MRWatchPage?: SyscoinOwnedReadOptions['authorizeP2MRWatchPage'];
 }>;
 
+async function attachRegtestPaymentParents(
+  psbt: Psbt,
+  read: SyscoinUtxoReadContext
+) {
+  const parents = new Map<string, Uint8Array>();
+  for (const [index, prevout] of psbt.txInputs.entries()) {
+    read.assertCurrent();
+    const txid = Buffer.from(prevout.hash).reverse().toString('hex');
+    const input = psbt.data.inputs[index]!;
+    let bytes = input.nonWitnessUtxo ?? parents.get(txid);
+    if (!bytes) {
+      const record = await syscoinjs.utils.fetchBackendRawTx(
+        read.network.url,
+        txid,
+        read.transport
+      );
+      read.assertCurrent();
+      if (
+        typeof record?.hex !== 'string' ||
+        !record.hex.length ||
+        record.hex.length % 2 ||
+        !/^[a-f0-9]+$/i.test(record.hex)
+      )
+        throw new Error('Missing complete P2MR parent transaction');
+      bytes = Buffer.from(record.hex, 'hex');
+    }
+    const parent = Transaction.fromBuffer(bytes);
+    const output = parent.outs[prevout.index];
+    if (
+      parent.getId() !== txid ||
+      !output ||
+      (input.witnessUtxo &&
+        (input.witnessUtxo.value !== output.value ||
+          !Buffer.from(input.witnessUtxo.script).equals(
+            Buffer.from(output.script)
+          )))
+    )
+      throw new Error(
+        'P2MR payment input conflicts with its parent transaction'
+      );
+    parents.set(txid, bytes);
+    if (!input.nonWitnessUtxo)
+      psbt.updateInput(index, { nonWitnessUtxo: bytes });
+  }
+}
+
 type OwnedPreparation = Readonly<{
-  account: Readonly<{ address: string; xpub: string }>;
+  account: Readonly<{
+    address: string;
+    xpub: string;
+    paymentSuite?: 'regtest-shrincs';
+    paymentProfile?: IKeyringAccountState['paymentProfile'];
+  }>;
   accountId: number;
   accountType: KeyringAccountType;
   read: SyscoinUtxoReadContext;
@@ -259,6 +320,8 @@ export function captureOwnedSyscoinRead(
   const account = Object.freeze({
     address: selected.address,
     xpub: selected.xpub,
+    ...(selected.paymentSuite && { paymentSuite: selected.paymentSuite }),
+    ...(selected.paymentProfile && { paymentProfile: selected.paymentProfile }),
   });
   const network = Object.freeze({ ...activeNetwork });
   const read = captureBlockbookRead(options, () => {
@@ -271,6 +334,8 @@ export function captureOwnedSyscoinRead(
       current.activeAccountType !== activeAccountType ||
       selected?.address !== account.address ||
       selected?.xpub !== account.xpub ||
+      selected?.paymentSuite !== account.paymentSuite ||
+      selected?.paymentProfile !== account.paymentProfile ||
       current.activeNetwork.kind !== network.kind ||
       current.activeNetwork.chainId !== network.chainId ||
       current.activeNetwork.slip44 !== network.slip44 ||
@@ -295,6 +360,17 @@ export function captureOwnedSyscoinRead(
       accountId: activeAccountId,
       accountType: activeAccountType,
       accountAddress: account.address,
+      retainPaymentSuccessorPreview: options.retainPaymentSuccessorPreview,
+      reservePaymentSuccessor: options.reservePaymentSuccessor,
+      discoverCompactOutputs: options.discoverCompactOutputs,
+      getPaymentSuccessorOrigin: options.getPaymentSuccessorOrigin,
+      withPaymentSuccessorDerivation: options.withPaymentSuccessorDerivation,
+      ...(options.authorizeP2MRWatchPage && {
+        authorizeP2MRWatchPage: options.authorizeP2MRWatchPage,
+      }),
+      ...(options.getP2MRIssuedState && {
+        getP2MRIssuedState: options.getP2MRIssuedState,
+      }),
       ...(options.allocateUtxoAddress
         ? { allocateUtxoAddress: options.allocateUtxoAddress }
         : {}),
@@ -306,7 +382,29 @@ type GetUtxoAddress = (
   xpub: string,
   isChangeAddress: boolean
 ) => Promise<string>;
-type ReadOnlySigner = { main: any; getOwnedAddress?: GetUtxoAddress };
+type ReadOnlySigner = {
+  main: any;
+  getOwnedAddress?: GetUtxoAddress;
+  getPaymentWindows?: () => Promise<PaymentWindow[]>;
+  getSuccessorOutputs?: () => Promise<
+    readonly (import('../payment-p2mr').RecoveredPaymentSuccessor & {
+      confirmations: number;
+    })[]
+  >;
+  getPublicPaymentFeeStatus?: () => Promise<unknown>;
+  // Only an already scoped ordinary wallet Send host may expose this port.
+  // Never populate it from txOptions, PSBT metadata, or a site request.
+  paymentSuccessorQuote?: Readonly<{
+    minimumChangeSatoshis: bigint;
+    freshNonce: Parameters<typeof buildPaymentSuccessorQuote>[1]['freshNonce'];
+    derive: Parameters<typeof buildPaymentSuccessorQuote>[1]['derive'];
+    retainPreview: (
+      preview: NonNullable<
+        Awaited<ReturnType<typeof buildPaymentSuccessorQuote>>
+      >['successor']
+    ) => void;
+  }>;
+};
 
 export class SyscoinTransactionsCore implements ISyscoinTransactions {
   // New separated transaction flow for better UX:
@@ -319,7 +417,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
   // - Better UX feedback (fee estimation, signing, broadcasting)
   // - Hardware wallet compatibility with proper PSBT enhancement
 
-  private getSigner: () => {
+  private getSigner: (read?: SyscoinUtxoReadContext) => {
     hd: SyscoinHDSigner;
     main: any;
   };
@@ -464,6 +562,65 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
     signer: any;
   }): Promise<Psbt> => await signer.sign(psbt);
 
+  private async paymentWindowUtxos(
+    read: SyscoinUtxoReadContext,
+    getWindows?: () => Promise<PaymentWindow[]>,
+    getSuccessors?: ReadOnlySigner['getSuccessorOutputs']
+  ) {
+    if (!getWindows) throw new Error('Payment discovery unavailable');
+    const utxos: any[] = [];
+    const seen = new Set<string>();
+    for (const window of await getWindows()) {
+      read.assertCurrent();
+      const response = await syscoinjs.utils.fetchBackendUTXOS(
+        read.network.url,
+        window.descriptor,
+        undefined,
+        read.transport
+      );
+      read.assertCurrent();
+      const rows = Array.isArray(response) ? response : response?.utxos;
+      if (!Array.isArray(rows)) throw new Error('Invalid payment UTXO list');
+      const paths = new Map<string, string>();
+      for (const [branch, children] of [
+        window.receive,
+        window.change,
+      ].entries())
+        for (const child of children)
+          paths.set(child.address, `p2mr/${branch}/${child.index}`);
+      for (const row of rows) {
+        const path = paths.get(row?.address);
+        const outpoint = `${String(row?.txid ?? row?.txId).toLowerCase()}:${
+          row?.vout
+        }`;
+        if (
+          !path ||
+          (row.path !== undefined && row.path !== path) ||
+          seen.has(outpoint)
+        )
+          throw new Error('Invalid indexed payment UTXO');
+        seen.add(outpoint);
+        if (row.assetInfo == null) utxos.push({ ...row, path });
+      }
+    }
+    if (getSuccessors) {
+      for (const row of await getSuccessors()) {
+        read.assertCurrent();
+        const outpoint = row.txid + ':' + row.vout;
+        if (seen.has(outpoint)) throw new Error('Duplicate payment successor');
+        seen.add(outpoint);
+        utxos.push({
+          txid: row.txid,
+          vout: row.vout,
+          value: row.value,
+          address: row.address,
+          confirmations: row.confirmations,
+        });
+      }
+    }
+    return filterExcludedUtxos({ utxos, assets: new Map() }, new Set());
+  }
+
   private createNativeSweepPSBT = async (
     {
       txOptions,
@@ -481,14 +638,17 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       excluded: ReadonlySet<string>;
     },
     main: any,
-    read: SyscoinUtxoReadContext
+    read: SyscoinUtxoReadContext,
+    paymentUtxos?: ReturnType<typeof filterExcludedUtxos>
   ): Promise<ISyscoinTransactionFeeQuote> => {
-    const raw = await syscoinjs.utils.fetchBackendUTXOS(
-      main.blockbookURL,
-      source,
-      undefined,
-      read.transport
-    );
+    const raw =
+      paymentUtxos ??
+      (await syscoinjs.utils.fetchBackendUTXOS(
+        main.blockbookURL,
+        source,
+        undefined,
+        read.transport
+      ));
     read.assertCurrent();
     const excludedNativeValues = new Map<string, unknown>();
     const rows = excluded.size
@@ -652,8 +812,9 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       main: any;
       excluded: ReadonlySet<string>;
       getOwnedAddress: GetUtxoAddress;
+      paymentUtxos?: ReturnType<typeof filterExcludedUtxos>;
     }
-  ): Promise<ISyscoinTransactionFeeQuote> => {
+  ): Promise<ISyscoinTransactionFeeQuote & { changeAddress?: string }> => {
     // Ensure RBF is enabled by default if not explicitly set
     const finalTxOptions = { rbf: true, ...txOptions };
     const {
@@ -711,20 +872,23 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
             excluded,
           },
           main,
-          read
+          read,
+          owned.paymentUtxos
         );
       }
-      const fundingUtxos = excluded.size
-        ? filterExcludedUtxos(
-            await syscoinjs.utils.fetchBackendUTXOS(
-              main.blockbookURL,
-              sourceForUtxoLookup,
-              undefined,
-              read.transport
-            ),
-            excluded
-          )
-        : undefined;
+      const fundingUtxos =
+        owned.paymentUtxos || excluded.size
+          ? filterExcludedUtxos(
+              owned.paymentUtxos ??
+                (await syscoinjs.utils.fetchBackendUTXOS(
+                  main.blockbookURL,
+                  sourceForUtxoLookup,
+                  undefined,
+                  read.transport
+                )),
+              excluded
+            )
+          : undefined;
       read.assertCurrent();
       if (token && token.guid) {
         // Token transaction: use assetAllocationSend
@@ -779,7 +943,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
 
         if (excluded.size) assertNoExcludedInputs(result.psbt, excluded);
 
-        return result;
+        return { ...result, changeAddress };
       }
     } catch (error) {
       // Re-throw structured errors from syscoinjs-lib
@@ -811,6 +975,9 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
     // Blockbook's xpub token list (address -> path mapping), which reliably includes paths.
     const { activeAccountId, activeAccountType, accounts } = this.getState();
     const account = accounts[activeAccountType]?.[activeAccountId] as any;
+    if (account?.paymentProfile === 'shrincs-pending')
+      throw new Error('SHRINCS payments are pending network activation');
+    if (account?.paymentProfile === 'p2mr-hd-v1') return;
     const accountXpub = account?.xpub as string | undefined;
     const accountAddress = account?.address as string | undefined;
     const isSingleAddressImported =
@@ -988,8 +1155,9 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       if (this.secretLifetime === 'session')
         await this.prepareSoftwareSigningPaths(psbt, ownedRead);
       assertCurrent();
-      assertPsbtAccountScope(psbt, scope);
-      const { hd } = this.getSigner();
+      if (account.paymentProfile !== 'p2mr-hd-v1')
+        assertPsbtAccountScope(psbt, scope);
+      const { hd } = this.getSigner(ownedRead);
       const signedPsbt = await this.signPSBTWithSigner({
         psbt,
         signer: hd,
@@ -1035,21 +1203,80 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       // Ensure RBF is enabled by default if not explicitly set
       const finalTxOptions = { rbf: true, ...txOptions };
       const preparation = this.captureOwnedRead(ownedRead);
-      const { main, getOwnedAddress } = this.getReadOnlySigner(
-        preparation.read
-      );
+      const {
+        main,
+        getOwnedAddress,
+        getPaymentWindows,
+        getPublicPaymentFeeStatus,
+        paymentSuccessorQuote,
+        getSuccessorOutputs,
+      } = this.getReadOnlySigner(preparation.read);
       if (
         typeof getOwnedAddress !== 'function' ||
         main.blockbookURL !== preparation.read.network.url
       )
         throw new Error('Owned UTXO read adapter is unavailable');
+      const publicHd =
+        preparation.account.paymentProfile === 'p2mr-hd-v1' &&
+        (preparation.read.network.chainId === 57 ||
+          preparation.read.network.chainId === 5700);
+      const publicStatus = publicHd
+        ? await getPublicPaymentFeeStatus?.()
+        : undefined;
+      preparation.read.assertCurrent();
+      if (
+        publicHd &&
+        (!publicStatus ||
+          typeof syscoinjs.utils.shrincsPaymentSuiteActive !== 'function' ||
+          !syscoinjs.utils.shrincsPaymentSuiteActive(
+            main.network,
+            publicStatus
+          ))
+      )
+        throw new Error(
+          'Public SHRINCS fee sizing requires the matched payment profile'
+        );
       const owned = {
         ...preparation,
         main,
         getOwnedAddress,
+        paymentUtxos:
+          preparation.account.paymentProfile === 'p2mr-hd-v1'
+            ? await this.paymentWindowUtxos(
+                preparation.read,
+                getPaymentWindows,
+                getSuccessorOutputs
+              )
+            : undefined,
         excluded: excludedOutpointIds(excludedOutpoints),
       };
+      if (owned.account.paymentProfile === 'p2mr-hd-v1' && token?.guid)
+        throw new Error('SHRINCS payments currently support native SYS only');
       const selectedToken = token ? { ...token } : token;
+      // Only the selected account can establish which opening a v2 address uses.
+      delete finalTxOptions.regtestShrincsPaymentAddress;
+      delete finalTxOptions.regtestShrincsPaymentAddresses;
+      delete finalTxOptions.shrincsPayment;
+      if (publicHd && owned.paymentUtxos) {
+        finalTxOptions.shrincsPayment = {
+          status: publicStatus,
+          addresses: [
+            ...new Set(owned.paymentUtxos.utxos.map((row) => row.address)),
+          ],
+        };
+      }
+      if (
+        owned.paymentUtxos &&
+        owned.account.paymentSuite === 'regtest-shrincs'
+      )
+        finalTxOptions.regtestShrincsPaymentAddresses = [
+          ...new Set(owned.paymentUtxos.utxos.map((row) => row.address)),
+        ];
+      if (
+        owned.account.paymentSuite === 'regtest-shrincs' &&
+        owned.read.network.chainId === 31337
+      )
+        finalTxOptions.regtestShrincsPaymentAddress = owned.account.address;
       const { assetWhiteList } = finalTxOptions;
       if (assetWhiteList instanceof Map)
         finalTxOptions.assetWhiteList = new Map(assetWhiteList);
@@ -1088,6 +1315,55 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       );
 
       owned.read.assertCurrent();
+      if (publicHd || owned.account.paymentSuite === 'regtest-shrincs') {
+        await attachRegtestPaymentParents(result.psbt, owned.read);
+        owned.read.assertCurrent();
+      }
+      const genesis =
+        publicStatus &&
+        (publicStatus as { p2mr?: { genesisHash?: unknown } }).p2mr
+          ?.genesisHash;
+      if (
+        publicHd &&
+        paymentSuccessorQuote &&
+        typeof genesis === 'string' &&
+        result.changeAddress &&
+        !selectedToken &&
+        !isMax &&
+        !nativeSweep
+      ) {
+        const expanded = await buildPaymentSuccessorQuote(result.psbt, {
+          genesis,
+          network: main.network,
+          feeRateSatoshis: satPerByte,
+          minimumChangeSatoshis: paymentSuccessorQuote.minimumChangeSatoshis,
+          reviewedRecipientScript:
+            syscoinjs.utils.bitcoinjs.address.toOutputScript(
+              receivingAddress,
+              main.network
+            ),
+          ownedOriginalChangeScript:
+            syscoinjs.utils.bitcoinjs.address.toOutputScript(
+              result.changeAddress,
+              main.network
+            ),
+          freshNonce: paymentSuccessorQuote.freshNonce,
+          derive: paymentSuccessorQuote.derive,
+          assertCurrent: owned.read.assertCurrent,
+        });
+        owned.read.assertCurrent();
+        if (expanded) {
+          if (expanded.feeSatoshis > BigInt(Number.MAX_SAFE_INTEGER))
+            throw new Error('SYS fee exceeds wallet precision');
+          // Keep the fresh public key inside the wallet host, not the UI quote.
+          paymentSuccessorQuote.retainPreview(expanded.successor);
+          owned.read.assertCurrent();
+          return {
+            fee: Number(expanded.feeSatoshis) / 1e8,
+            psbt: PsbtUtils.toPali(expanded.psbt),
+          };
+        }
+      }
       const quote = {
         fee: result.fee / 1e8,
         psbt: PsbtUtils.toPali(result.psbt), // Return UNSIGNED PSBT as JSON
@@ -1101,6 +1377,17 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       owned.read.assertCurrent();
       return quote;
     } catch (error) {
+      if (
+        error?.code === 'INSUFFICIENT_FUNDS' &&
+        ownedRead.discoverCompactOutputs &&
+        ownedRead.compactDiscoveryPending?.()
+      ) {
+        ownedRead.assertCurrent();
+        throw sweepError(
+          'PAYMENT_HISTORY_PENDING',
+          'Checking SYS change history. Refresh to continue.'
+        );
+      }
       // Pass through structured errors from syscoinjs-lib
       if (error.error && error.code) {
         // Convert fee from satoshis to SYS if available
@@ -1133,6 +1420,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
         }
         throw error;
       }
+      if (error.code === 'PAYMENTS_WATCH_PAGE_REQUIRED') throw error;
       // Wrap other errors
       throw {
         error: true,
@@ -1193,12 +1481,13 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
     const result = { ...PsbtUtils.toPali(psbtObj), assets: captured.assets };
     // Scope validation trims foreign hints. Validate a separate public copy so
     // the returned PSBT keeps all cosigner metadata for the existing flow.
-    assertPsbtAccountScope(PsbtUtils.fromPali(result, read.network), {
-      account,
-      accountId,
-      accountType,
-      network: read.network,
-    });
+    if (account.paymentProfile !== 'p2mr-hd-v1')
+      assertPsbtAccountScope(PsbtUtils.fromPali(result, read.network), {
+        account,
+        accountId,
+        accountType,
+        network: read.network,
+      });
     read.assertCurrent();
     return result;
   };

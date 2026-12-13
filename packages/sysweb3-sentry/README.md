@@ -5,7 +5,7 @@ The package implements service/NEVM updates for active BLS payload v3
 and the PQ payload v4 in Core PR #609, plus external-collateral registration,
 owner/registrar updates, revocation and PQ global-operator enrollment/rotation.
 It is not an Ethereum signer, a smart-account
-SLH signer, a node-hosting client, or an arbitrary-hash signing interface.
+SLH signer, a node-hosting client, or a dapp-facing arbitrary-hash signer.
 
 See [INTERFACE.md](./INTERFACE.md) for the frozen public envelope. Secrets are
 accepted only by local key-import/signing functions, never by request validation.
@@ -81,23 +81,28 @@ builders `buildSentryRegistration`, `buildSentryRegistrarUpdate`,
 requests consumed by `reviewSentryManagementOperation` and
 `signSentryManagementOperation`. These are not operator-service signatures:
 
-* Existing collateral registration requires the collateral's secp256k1 key and,
-  for PQ registration, a separate new-owner proof.
-* Registrar changes use the currently enrolled owner: legacy ECDSA or PQ
-  SHAKE-128s. Owner replacement additionally requires the new owner's proof.
-  An enrolled PQ owner cannot fall back to ECDSA.
-* Revocation uses the currently registered operator, BLS or PQ as appropriate.
-* Initial PQ operator enrollment/recovery requires owner authorization plus
-  proof by the new operator key. Active rotation uses the current operator.
-  All version, generation, chain and child-commitment bindings follow Core.
+* External registration uses the existing P2PKH or P2WPKH collateral owner's
+  compact ECDSA signature. PQ registration commits to the owner and delegate's
+  P2MR addresses. To fund new P2MR collateral in the registration, the wallet
+  independently supplies its approved script and signs the funding inputs.
+* An enrolled owner's registrar update signs its current opening, the successor
+  root and derivation nonce. An explicit transfer to another owner's address
+  uses a zero nonce. A rollover also spends the old collateral and replaces it
+  with the same value in the wallet-approved P2MR script.
+* Revocation uses the registered operator. Installing or recovering a global
+  operator key requires the new operator's proof. Rotation requires the
+  current operator's signature. An enrolled PQ owner also approves and rotates
+  its owner root in each of these global-key transactions.
 
-`SentryAuthorityKey` retains explicit owner/operator/collateral/voting roles.
-The new operator's 80-byte child-tree commitment must come from the operator's
-key-setup process: this package does not generate or manage the WOTS tree and
-must not pretend a random commitment is usable. The transaction approves its
-exact public commitment; node setup must retain the corresponding secrets.
-External collateral is supported; creating and spending a new collateral
-output is intentionally a distinct normal wallet transaction.
+`sentryP2MRRoot` derives a network- and role-bound policy from the SLH public
+key. `sentryP2MRAddress` and `sentryP2MRRootFromAddress` encode and decode
+external Bech32m addresses. `deriveSentryOwnerKey` derives the serving key
+from the backed-up owner master. Wallets must independently derive and check
+the next root for every automatic rotation before approving. An explicit
+transfer requires approval of the destination address.
+
+The operator supplies the 80-byte child-tree commitment for profile 2. Its
+key-setup process must retain the corresponding WOTS secrets.
 
 Pre-activation owner/operator enrollment is accepted only when the wallet's
 independently resolved Core context enables the corresponding preparation
@@ -106,11 +111,30 @@ messages, governance actions and private node operation are separate protocols.
 
 ## Governance voting
 
-The typed governance helpers support batches of up to 20 legacy proposal-funding
-votes. Wallets review fresh, independently fetched node/voting-key and proposal
-context before signing with local secp256k1 voting keys. Both historical
-uncompressed and compressed voting identities are supported without changing
-the stored key representation. PQ governance signing remains disabled.
+Governance helpers support batches of up to 20 proposal-funding votes. Wallets
+review the proposal, registered delegate and collateral independently. Legacy
+voting supports compressed and uncompressed secp256k1 identities. PQ voting
+checks the delegated P2MR root, active key generation and the owner’s initial
+enrollment at the signing block. It
+returns the Core funding-voter envelope containing the opening and SLH signature.
 
 See `INTERFACE.md` for exact request/response contracts and the distinction
 between Core's signed fields and the wallet-enforced network/node envelope.
+
+## Ordinary P2MR payments
+
+The `./p2mr` export also supports Core's separate payment key role. A local
+wallet can create a fresh payment backup with `generateP2MRPaymentBackup`,
+using the platform's secure random generator, or parse an existing
+`syspqkey1:` payment backup with
+`decodeP2MRPaymentBackup`, derive its network-specific root with
+`paymentP2MRRoot`, and encode it with `sentryP2MRAddress`. The backup itself
+does not name a network; the wallet must obtain the genesis hash and address
+prefix from its own selected chain.
+
+`signP2MRPaymentDigest` returns Core's four-item payment witness for a
+BIP341 script-path `SIGHASH_DEFAULT` digest. The wallet must first derive that
+digest from the approved transaction and the exact raw previous transactions
+for **all** inputs. It must verify each previous transaction ID and amount,
+and must never pass in a digest supplied by a dapp or remote peer. Its caller
+must also budget the full 7,856-byte SLH signature when choosing the fee.

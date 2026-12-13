@@ -5,6 +5,7 @@ import type {
   DeviceUnlockPort,
   KeyringStoragePort,
 } from './keyring-core';
+import type { RegtestShrincsPorts, SignP2MRPayment } from './payment-p2mr';
 import type { VaultPersistence } from './storage-core';
 import type { CaptureEvmSubmission } from './transactions/evm-submission';
 
@@ -78,9 +79,10 @@ export function createKeyringHost(
 
 export type SecretLifetimePolicy = 'session' | 'operation';
 
-export type KeyringOptions = {
+export type KeyringOptions = RegtestShrincsPorts & {
   /** Session is the existing extension policy. Mobile must explicitly select operation. */
   secretLifetime?: SecretLifetimePolicy;
+  signP2MRPayment?: SignP2MRPayment;
   captureEvmSubmission: CaptureEvmSubmission | null;
   receiveDeviceUnlock?(controls: DeviceUnlockControls): void;
 };
@@ -90,15 +92,17 @@ export interface KeyringHostBinding {
   readonly [bindingBrand]: true;
 }
 
-type PreparedHost = Omit<BoundHost, 'deviceUnlockPort'> & {
-  authority: KeyringHost;
-  captureEvmSubmission: CaptureEvmSubmission | null;
-  secretLifetime: SecretLifetimePolicy;
-  deviceUnlock?: {
-    port: DeviceUnlockPort;
-    receive(controls: DeviceUnlockControls): void;
+type PreparedHost = Omit<BoundHost, 'deviceUnlockPort'> &
+  RegtestShrincsPorts & {
+    authority: KeyringHost;
+    signP2MRPayment?: SignP2MRPayment;
+    captureEvmSubmission: CaptureEvmSubmission | null;
+    secretLifetime: SecretLifetimePolicy;
+    deviceUnlock?: {
+      port: DeviceUnlockPort;
+      receive(controls: DeviceUnlockControls): void;
+    };
   };
-};
 
 const bindings = new WeakMap<KeyringHostBinding, PreparedHost>();
 
@@ -121,6 +125,14 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
   const { deviceUnlockPort, ...storage } = bound;
   const {
     captureEvmSubmission,
+    signP2MRPayment,
+    requireRegtestShrincsPayment,
+    readPublicShrincsPaymentStatus,
+    deriveRegtestShrincsPaymentPublicKey,
+    signRegtestShrincsPayment,
+    signFreshRegtestShrincsPayment,
+    signReservedPaymentSuccessor,
+    verifyRegtestShrincsPayment,
     receiveDeviceUnlock,
     secretLifetime = 'session',
   } = options ?? {};
@@ -133,10 +145,32 @@ export function prepareKeyringHost(host: KeyringHost, options: KeyringOptions) {
     throw new TypeError(
       'Keyring host requires an explicit EVM submission capability'
     );
+  if (signP2MRPayment !== undefined && typeof signP2MRPayment !== 'function')
+    throw new TypeError('Invalid local P2MR payment signer');
+  for (const port of [
+    requireRegtestShrincsPayment,
+    readPublicShrincsPaymentStatus,
+    deriveRegtestShrincsPaymentPublicKey,
+    signRegtestShrincsPayment,
+    signFreshRegtestShrincsPayment,
+    signReservedPaymentSuccessor,
+    verifyRegtestShrincsPayment,
+  ]) {
+    if (port !== undefined && typeof port !== 'function')
+      throw new TypeError('Invalid SHRINCS wallet capability');
+  }
   const dependencies = {
     ...storage,
     authority: host,
     captureEvmSubmission,
+    signP2MRPayment,
+    requireRegtestShrincsPayment,
+    readPublicShrincsPaymentStatus,
+    deriveRegtestShrincsPaymentPublicKey,
+    signRegtestShrincsPayment,
+    signFreshRegtestShrincsPayment,
+    signReservedPaymentSuccessor,
+    verifyRegtestShrincsPayment,
     secretLifetime,
   };
   if (receiveDeviceUnlock === undefined)

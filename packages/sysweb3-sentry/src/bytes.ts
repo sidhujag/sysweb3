@@ -1,6 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 
-export const MAX_TX_BYTES = 100_000;
+export const MAX_STANDARD_TX_WEIGHT = 400_000;
+export const MAX_STRIPPED_TX_BYTES = MAX_STANDARD_TX_WEIGHT / 4;
 export const MAX_MONEY = 888_000_000n * 100_000_000n;
 
 export class SentryValidationError extends Error {
@@ -19,13 +20,14 @@ export function fail(code: string, message: string): never {
 export function fromHex(
   value: unknown,
   name = 'hex',
-  length?: number
+  length?: number,
+  maxBytes = MAX_STRIPPED_TX_BYTES
 ): Uint8Array {
   if (
     typeof value !== 'string' ||
     value.length % 2 !== 0 ||
+    value.length > maxBytes * 2 ||
     !/^[0-9a-f]*$/i.test(value) ||
-    value.length > MAX_TX_BYTES * 2 ||
     (length !== undefined && value.length !== length * 2)
   ) {
     fail(
@@ -152,16 +154,19 @@ export function object(
 export class Reader {
   offset = 0;
   constructor(readonly bytes: Uint8Array) {}
-  read(size: number): Uint8Array {
+  skip(size: number): void {
     if (
       !Number.isSafeInteger(size) ||
       size < 0 ||
       size > this.bytes.length - this.offset
     )
       fail('TRUNCATED', 'Truncated serialization');
-    const out = this.bytes.slice(this.offset, this.offset + size);
     this.offset += size;
-    return out;
+  }
+  read(size: number): Uint8Array {
+    const start = this.offset;
+    this.skip(size);
+    return this.bytes.slice(start, this.offset);
   }
   integer(size: number, bigEndian = false): bigint {
     const bytes = this.read(size);
@@ -177,7 +182,8 @@ export class Reader {
     return Number(value);
   }
   size(limit: number): number {
-    const prefix = this.number(1);
+    this.skip(1);
+    const prefix = this.bytes[this.offset - 1];
     const value =
       prefix < 253
         ? prefix

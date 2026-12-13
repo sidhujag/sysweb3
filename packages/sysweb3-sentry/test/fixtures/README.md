@@ -8,7 +8,7 @@ The accompanying C++ generator was compiled against:
 
 * Syscoin legacy BasicSchemeMPL library from current Core
   `dd1457d89a5906288d0c0813a157413e79f75f6d`;
-* Core PR #609 source `fa24600369c7afbe338afc09d07c840d21c2e205`, including
+* Core PR #609 source `75608d0892de9cfebb8bb0fd7e208162a4596682`, including
   `pq_global_auth.cpp`, `pq_chainlock_types.cpp`, `slhdsa.cpp`, and Core's
   bundled SLH-DSA-SHAKE-128s implementation.
 
@@ -24,12 +24,12 @@ both implementations. Separate integration tests use correctly hashed synthetic
 funding transactions for the complete wallet review/sign/verify flow.
 
 `generate-management-vectors.cpp` and `management-core-vectors.json` extend this
-coverage to registration, registrar updates, revocation, owner proofs and global
+coverage to registration, registrar updates, revocation, owner openings, derived successor roots and global
 operator enrollment/rotation. The generator uses Core CDataStream field layouts,
 Core Bech32 address encoding, the same libsecp256k1 recoverable RFC6979 signing
 routine as CKey::SignCompact, BasicSchemeMPL, and the actual Core global/PQ
-authorization functions. Registration/registrar owner domains are serialized
-explicitly as specified in Core's providertx.cpp. Long secondary SLH signatures
+authorization functions. The registrar vector uses Core's native CProUpRegTx and authorization hash. The
+owner keys use Core's wallet derivation with a non-symmetric nonce. Long secondary SLH signatures
 are represented by SHA256d hashes in this fixture to limit checked-in size; the
 SDK tests recompute the full signature and compare its hash.
 

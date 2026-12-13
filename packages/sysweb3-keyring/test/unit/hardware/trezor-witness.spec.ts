@@ -1,4 +1,4 @@
-import { serializeWitness } from '../../../src/trezor/witness';
+import { serializeWitness } from '../../../src/utils/witness';
 
 const compactSizes = [
   [0, '00'],

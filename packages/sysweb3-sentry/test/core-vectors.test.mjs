@@ -8,6 +8,8 @@ import {
   decodeSentryTransaction,
   deriveSentryOperatorKey,
   importSentryOperatorKey,
+  paymentP2MRRoot,
+  reviewSentryOperation,
 } from '../dist/index.js';
 import { locateServicePayload, payloadBytes } from '../dist/codec.js';
 import {
@@ -15,6 +17,7 @@ import {
   serializePQRecord,
   serviceAuthorizationDigest,
 } from '../dist/review.js';
+import { PQ_OWNER } from './fixture.mjs';
 import { fromHex, hash256, hex } from '../dist/bytes.js';
 
 const vectors = JSON.parse(
@@ -91,6 +94,7 @@ test(
       operatorPublicKey: key.publicKey,
       globalKeyVersion: 1,
       pqRecord: record,
+      pqOwnerRecord: PQ_OWNER,
     };
     const request = buildSentryServiceUpdate({
       chain,
@@ -107,6 +111,18 @@ test(
       previousTransactions: [],
       maxFeeSatoshis: '0',
     };
+    const exposed = buildSentryServiceUpdate({
+      chain,
+      node,
+      inputs: funding,
+      outputs: [],
+      operatorPayoutScript:
+        '5220' + paymentP2MRRoot(chain.genesisHash, key.publicKey),
+    });
+    assert.throws(
+      () => reviewSentryOperation(exposed, context),
+      /payment payout cannot use an exposed authority key/
+    );
     const digest = serviceAuthorizationDigest(payload, context);
     assert.equal(hex(digest), vectors.pq.authorizationHash);
     const domain = new TextEncoder().encode(PQ_SERVICE_DOMAIN);

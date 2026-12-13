@@ -796,3 +796,13 @@ it('captures the same draft, endpoint, profile and owned transport before awaiti
     [genesisUrl, signal],
   ]);
 });
+
+it('resolves the full Syscoin regtest Blockbook response only with its genesis', async () => {
+  const regtest = { chainId: 31337, slip44: 1 };
+  const status = { blockbook: { coin: 'Syscoin Regtest', network: 'regtest', decimals: 8 }, backend: { chain: 'regtest' } };
+  const ok = firstUse(status, genesis(regtest));
+  const observed = await observeFirstUseUtxoRpc(url, ok.observation);
+  expect(observed.registration).toEqual(regtest);
+  const wrong = firstUse(status, genesis(SYS_TEST));
+  await expect(observeFirstUseUtxoRpc(url, wrong.observation)).rejects.toThrow(mismatch);
+});
