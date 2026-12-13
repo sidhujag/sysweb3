@@ -949,7 +949,7 @@ export async function signPaymentWindowPsbt(
     Buffer.from(working.data.globalMap.unsignedTx.toBuffer())
   );
   const extra: [0 | 1, { index: number; root: string; address: string }][] = [];
-  const possibleSuccessors: [Transaction, SuccessorOutpoint][] = [];
+  const possibleSuccessors: [Transaction, SuccessorOutpoint, boolean][] = [];
   const known = new Set(
     groups.flatMap(([, children]) => children.map((child) => child.root))
   );
@@ -964,9 +964,15 @@ export async function signPaymentWindowPsbt(
         !prev.outs[input.index]
       )
         throw new Error('P2MR payment parent mismatch');
-      if (data.finalScriptSig || data.finalScriptWitness) return;
+      // A finalized input can supply the only local marker for a later deposit to the same script.
+      const finalized = !!(data.finalScriptSig || data.finalScriptWitness);
       if (registration && typeof backup !== 'string')
-        possibleSuccessors.push([prev, { txid: prev.getId(), vout: input.index }]);
+        possibleSuccessors.push([
+          prev,
+          { txid: prev.getId(), vout: input.index },
+          finalized,
+        ]);
+      if (finalized) return;
       const script = Buffer.from(prev.outs[input.index]!.script).toString(
         'hex'
       );
@@ -1077,15 +1083,16 @@ export async function signPaymentWindowPsbt(
     };
     // Process original outpoints first regardless of input order. Within each script group only
     // that exact input can reserve a compact witness; additional deposits always sign stateless.
-    for (const [parent, outpoint] of possibleSuccessors) {
+    for (const [parent, outpoint, finalized] of possibleSuccessors) {
       const prevout = Buffer.from(parent.outs[outpoint.vout]!.script).toString(
         'hex'
       );
-      if (!processed.has(prevout.slice(4)))
-        await signFromMarker(parent, outpoint, prevout, true);
+      if (roots.has(prevout) && !processed.has(prevout.slice(4)))
+        await signFromMarker(parent, outpoint, prevout, !finalized);
     }
     if (getSuccessorOrigin) {
-      for (const [parent, outpoint] of possibleSuccessors) {
+      for (const [parent, outpoint, finalized] of possibleSuccessors) {
+        if (finalized) continue;
         const prevout = Buffer.from(
           parent.outs[outpoint.vout]!.script
         ).toString('hex');

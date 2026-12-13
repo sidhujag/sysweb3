@@ -371,18 +371,14 @@ test.each([
       expect(verify).toHaveBeenCalledTimes(1);
       expect(requestCompact).not.toHaveBeenCalled();
 
-      // Co-sign the ordinary receive output after the successor was finalized.
-      const mixed = new Psbt();
+      const original = retainPreview.mock.calls[0]![0].vout;
       const receive = rotatedTx.outs.findIndex(({ script }) =>
         Buffer.from(script).equals(Buffer.from(parent.outs[0]!.script))
       );
-      for (const index of [retainPreview.mock.calls[0]![0].vout, receive])
-        mixed.addInput({
-          hash: rotatedTx.getHash(),
-          index,
-          nonWitnessUtxo: rotatedTx.toBuffer(),
-        });
-      mixed.addOutput({ script: psbt.txOutputs[0]!.script, value: 90000n });
+      const deposit = new Transaction();
+      deposit.addInput(Buffer.alloc(32, 9), 0);
+      deposit.addOutput(rotatedTx.outs[original]!.script, 100000n);
+      const reserve = jest.fn(async () => undefined);
       const complete = (partial: Psbt) =>
         signPaymentWindowPsbt(
           partial,
@@ -390,16 +386,44 @@ test.each([
           page.descriptor,
           network,
           ports,
-          current
+          current,
+          undefined,
+          undefined,
+          [],
+          { reserve, signReserved: requestCompact }
         );
-      const reference = await complete(mixed.clone());
-      const finalized = reference.data.inputs[0]!.finalScriptWitness!;
-      mixed.updateInput(0, { finalScriptWitness: finalized });
-      sign.mockClear();
-      await complete(mixed);
-      expect(sign).toHaveBeenCalledTimes(1);
-      expect(mixed.data.inputs[0]!.finalScriptWitness).toEqual(finalized);
-      expect(mixed.data.inputs[1]!.finalScriptWitness).toBeDefined();
+
+      // A finalized successor is irrelevant to the ordinary receive output,
+      // but its parent is the only recovery marker for the later deposit.
+      for (const [other, index] of [
+        [rotatedTx, receive],
+        [deposit, 0],
+      ] as const) {
+        const mixed = new Psbt();
+        mixed.addInput({
+          hash: rotatedTx.getHash(),
+          index: original,
+          nonWitnessUtxo: rotatedTx.toBuffer(),
+        });
+        mixed.addInput({
+          hash: other.getHash(),
+          index,
+          nonWitnessUtxo: other.toBuffer(),
+        });
+        mixed.addOutput({ script: psbt.txOutputs[0]!.script, value: 90000n });
+        const reference = await complete(mixed.clone());
+        const finalized = reference.data.inputs[0]!.finalScriptWitness!;
+        mixed.updateInput(0, { finalScriptWitness: finalized });
+        sign.mockClear();
+        reserve.mockClear();
+        await complete(mixed);
+        expect(sign).toHaveBeenCalledTimes(1);
+        expect(reserve).not.toHaveBeenCalled();
+        expect(mixed.data.inputs[0]!.finalScriptWitness).toEqual(finalized);
+        const signature = mixed.extractTransaction().ins[1]!.witness[0]!;
+        expect(signature).toHaveLength(5777);
+        expect(signature[0]).toBe(0xff);
+      }
     } finally {
       source.destroy();
     }
