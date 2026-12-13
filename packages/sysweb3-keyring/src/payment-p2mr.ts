@@ -666,9 +666,10 @@ export async function signPaymentWindowPsbt(
         !prev.outs[input.index]
       )
         throw new Error('P2MR payment parent mismatch');
-      if (data.finalScriptSig || data.finalScriptWitness) return;
+      // A finalized input can supply the only local marker for a later deposit to the same script.
       if (registration && typeof backup !== 'string')
         possibleSuccessors.push([prev, { txid: prev.getId(), vout: input.index }]);
+      if (data.finalScriptSig || data.finalScriptWitness) return;
       const script = Buffer.from(prev.outs[input.index]!.script).toString(
         'hex'
       );
@@ -739,7 +740,7 @@ export async function signPaymentWindowPsbt(
   if (registration && typeof backup !== 'string') {
     for (const [parent, outpoint] of possibleSuccessors) {
       const prevout = Buffer.from(parent.outs[outpoint.vout]!.script).toString('hex');
-      if (processed.has(prevout.slice(4))) continue;
+      if (!roots.has(prevout) || processed.has(prevout.slice(4))) continue;
       const seed = readPaymentSuccessor(parent, outpoint, genesisHash);
       if (!seed) continue;
       current();
