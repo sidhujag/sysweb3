@@ -949,20 +949,7 @@ export async function signPaymentWindowPsbt(
     Buffer.from(working.data.globalMap.unsignedTx.toBuffer())
   );
   const extra: [0 | 1, { index: number; root: string; address: string }][] = [];
-  const possibleSuccessors: readonly [
-    Transaction,
-    { txid: string; vout: number }
-  ][] = tx.ins.map((input, index) => {
-    const full = working.data.inputs[index]?.nonWitnessUtxo;
-    if (!full) throw new Error('P2MR payment requires complete parents');
-    const parent = Transaction.fromBuffer(Buffer.from(full));
-    if (
-      !Buffer.from(parent.getHash()).equals(Buffer.from(input.hash)) ||
-      !parent.outs[input.index]
-    )
-      throw new Error('P2MR payment parent mismatch');
-    return [parent, { txid: parent.getId(), vout: input.index }];
-  });
+  const possibleSuccessors: [Transaction, SuccessorOutpoint][] = [];
   const known = new Set(
     groups.flatMap(([, children]) => children.map((child) => child.root))
   );
@@ -978,6 +965,8 @@ export async function signPaymentWindowPsbt(
       )
         throw new Error('P2MR payment parent mismatch');
       if (data.finalScriptSig || data.finalScriptWitness) return;
+      if (registration && typeof backup !== 'string')
+        possibleSuccessors.push([prev, { txid: prev.getId(), vout: input.index }]);
       const script = Buffer.from(prev.outs[input.index]!.script).toString(
         'hex'
       );
