@@ -296,6 +296,36 @@ test.each([
       expect(witness[3]![0]).toBe(0xc5);
       expect(verify).toHaveBeenCalledTimes(1);
       expect(requestCompact).not.toHaveBeenCalled();
+
+      // Co-sign the ordinary receive output after the successor was finalized.
+      const mixed = new Psbt();
+      const receive = rotatedTx.outs.findIndex(({ script }) =>
+        Buffer.from(script).equals(Buffer.from(parent.outs[0]!.script))
+      );
+      for (const index of [retainPreview.mock.calls[0]![0].vout, receive])
+        mixed.addInput({
+          hash: rotatedTx.getHash(),
+          index,
+          nonWitnessUtxo: rotatedTx.toBuffer(),
+        });
+      mixed.addOutput({ script: psbt.txOutputs[0]!.script, value: 90000n });
+      const complete = (partial: Psbt) =>
+        signPaymentWindowPsbt(
+          partial,
+          source,
+          page.descriptor,
+          network,
+          ports,
+          current
+        );
+      const reference = await complete(mixed.clone());
+      const finalized = reference.data.inputs[0]!.finalScriptWitness!;
+      mixed.updateInput(0, { finalScriptWitness: finalized });
+      sign.mockClear();
+      await complete(mixed);
+      expect(sign).toHaveBeenCalledTimes(1);
+      expect(mixed.data.inputs[0]!.finalScriptWitness).toEqual(finalized);
+      expect(mixed.data.inputs[1]!.finalScriptWitness).toBeDefined();
     } finally {
       source.destroy();
     }
