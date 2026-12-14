@@ -205,9 +205,13 @@ test.each([
         chainId === 57
           ? syscoinjs.utils.syscoinNetworks.mainnet
           : syscoinjs.utils.syscoinNetworks.testnet;
-      const main = new syscoinjs.SyscoinJSLib(null, network.url, sysNetwork);
-      const estimate = jest.spyOn(main, 'createTransaction');
       const hd = KeyringAccountType.HDAccount;
+      let activeAccountType: KeyringAccountType = hd;
+      const imported = {
+        address: page.receive[0]!.address,
+        xpub: page.receive[0]!.address,
+        paymentCommitment: page.paymentCommitment,
+      };
       let feeStatus: unknown = ready;
       let quotePortEnabled = false;
       const retainPreview = jest.fn();
@@ -244,12 +248,12 @@ test.each([
                 paymentProfile: 'p2mr-hd-v1',
               },
             },
-            Imported: {},
+            Imported: { 0: imported },
             Ledger: {},
             Trezor: {},
           } as any,
           activeAccountId: 0,
-          activeAccountType: hd,
+          activeAccountType,
           activeNetwork: network,
         }),
         {},
@@ -264,7 +268,9 @@ test.each([
           const path = new URL(String(args)).pathname;
           if (
             path.startsWith('/api/v2/utxo/') &&
-            decodeURIComponent(path.slice(13)) === page.descriptor
+            [page.descriptor, imported.address].includes(
+              decodeURIComponent(path.slice(13))
+            )
           )
             return Response.json([
               {
@@ -280,6 +286,13 @@ test.each([
           throw Error('Unexpected fixture request: ' + path);
         }),
       };
+      const main = new syscoinjs.SyscoinJSLib(
+        null,
+        network.url,
+        sysNetwork,
+        transport
+      );
+      const estimate = jest.spyOn(main, 'createTransaction');
       const request = {
         amount: '0.0009',
         receivingAddress: page.change[0]!.address,
@@ -313,6 +326,70 @@ test.each([
         status: ready,
         addresses: [page.receive[0]!.address],
       });
+      activeAccountType = KeyringAccountType.Imported;
+      const single = await transactions.getEstimateSysTransactionFee(
+        request,
+        transport
+      );
+      expect(single.fee).toBe(quote.fee);
+      expect(estimate.mock.calls[1][0].shrincsPayment).toEqual({
+        status: ready,
+        addresses: [imported.address],
+      });
+      expect(
+        Buffer.from(
+          PsbtUtils.fromPali(single.psbt, network).data.inputs[0]!
+            .nonWitnessUtxo!
+        ).toString('hex')
+      ).toBe(parent.toHex());
+      // A typed balance can be stale. Only the explicit sweep re-resolves it.
+      quotePortEnabled = true;
+      const boundedRecipient = syscoinjs.utils.bitcoinjs.address.toBech32(
+        Buffer.alloc(20, 42),
+        0,
+        currency
+      );
+      for (const type of [KeyringAccountType.Imported, hd]) {
+        activeAccountType = type;
+        const bounded = {
+          ...request,
+          receivingAddress: boundedRecipient,
+          isMax: true,
+        };
+        const typed = await transactions.getEstimateSysTransactionFee(
+          bounded,
+          transport
+        );
+        const outputs = PsbtUtils.fromPali(typed.psbt, network).txOutputs;
+        expect(outputs.map((o) => o.address)).toEqual([
+          boundedRecipient,
+          type === hd ? page.change[0]!.address : imported.address,
+        ]);
+        expect(outputs[1]!.value).toBe(10000n);
+        expect(outputs[0]!.value + BigInt(Math.round(typed.fee * 1e8))).toBe(
+          90000n
+        );
+        const max = await transactions.getEstimateSysTransactionFee(
+          { ...bounded, nativeSweep: true, token: null },
+          transport
+        );
+        const sweep = PsbtUtils.fromPali(max.psbt, network).txOutputs;
+        expect(sweep).toHaveLength(1);
+        expect(sweep[0]!.value + BigInt(Math.round(max.fee * 1e8))).toBe(
+          100000n
+        );
+        expect(max.grossAmount).toBe('0.001');
+      }
+      expect(retainPreview).not.toHaveBeenCalled();
+      quotePortEnabled = false;
+      activeAccountType = KeyringAccountType.Imported;
+      imported.paymentCommitment = '55'.repeat(32);
+      await expect(
+        transactions.getEstimateSysTransactionFee(request, transport)
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/matched payment profile/),
+      });
+      activeAccountType = hd;
       estimate.mockRestore();
 
       // Exercise the actual ordinary SDK Send quote. Host-only enrollment

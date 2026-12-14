@@ -291,6 +291,7 @@ type OwnedPreparation = Readonly<{
     address: string;
     xpub: string;
     paymentSuite?: 'regtest-shrincs';
+    paymentCommitment?: string;
     paymentProfile?: IKeyringAccountState['paymentProfile'];
   }>;
   accountId: number;
@@ -322,6 +323,7 @@ export function captureOwnedSyscoinRead(
     address: selected.address,
     xpub: selected.xpub,
     ...(selected.paymentSuite && { paymentSuite: selected.paymentSuite }),
+    paymentCommitment: selected.paymentCommitment,
     ...(selected.paymentProfile && { paymentProfile: selected.paymentProfile }),
   });
   const network = Object.freeze({ ...activeNetwork });
@@ -336,6 +338,7 @@ export function captureOwnedSyscoinRead(
       selected?.address !== account.address ||
       selected?.xpub !== account.xpub ||
       selected?.paymentSuite !== account.paymentSuite ||
+      selected?.paymentCommitment !== account.paymentCommitment ||
       selected?.paymentProfile !== account.paymentProfile ||
       current.activeNetwork.kind !== network.kind ||
       current.activeNetwork.chainId !== network.chainId ||
@@ -1220,22 +1223,31 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
         main.blockbookURL !== preparation.read.network.url
       )
         throw new Error('Owned UTXO read adapter is unavailable');
-      const publicHd =
-        preparation.account.paymentProfile === 'p2mr-hd-v1' &&
-        (preparation.read.network.chainId === 57 ||
-          preparation.read.network.chainId === 5700);
-      const publicStatus = publicHd
+      const { account, accountType, read } = preparation;
+      const hdPayment = account.paymentProfile === 'p2mr-hd-v1';
+      const publicPayment =
+        (read.network.chainId === 57 || read.network.chainId === 5700) &&
+        (hdPayment ||
+          (accountType === KeyringAccountType.Imported &&
+            account.xpub === account.address &&
+            account.paymentCommitment !== undefined));
+      const publicStatus = publicPayment
         ? await getPublicPaymentFeeStatus?.()
         : undefined;
       preparation.read.assertCurrent();
       if (
-        publicHd &&
+        publicPayment &&
         (!publicStatus ||
           typeof syscoinjs.utils.shrincsPaymentSuiteActive !== 'function' ||
           !syscoinjs.utils.shrincsPaymentSuiteActive(
             main.network,
             publicStatus
-          ))
+          ) ||
+          (!hdPayment &&
+            syscoinjs.utils.paymentAddressFromCommitment(
+              account.paymentCommitment,
+              main.network
+            ) !== account.address))
       )
         throw new Error(
           'Public SHRINCS fee sizing requires the matched payment profile'
@@ -1244,29 +1256,28 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
         ...preparation,
         main,
         getOwnedAddress,
-        paymentUtxos:
-          preparation.account.paymentProfile === 'p2mr-hd-v1'
-            ? await this.paymentWindowUtxos(
-                preparation.read,
-                getPaymentWindows,
-                getSuccessorOutputs
-              )
-            : undefined,
+        paymentUtxos: hdPayment
+          ? await this.paymentWindowUtxos(
+              preparation.read,
+              getPaymentWindows,
+              getSuccessorOutputs
+            )
+          : undefined,
         excluded: excludedOutpointIds(excludedOutpoints),
       };
-      if (owned.account.paymentProfile === 'p2mr-hd-v1' && token?.guid)
+      if (hdPayment && token?.guid)
         throw new Error('SHRINCS payments currently support native SYS only');
       const selectedToken = token ? { ...token } : token;
       // Only the selected account can establish which opening a v2 address uses.
       delete finalTxOptions.regtestShrincsPaymentAddress;
       delete finalTxOptions.regtestShrincsPaymentAddresses;
       delete finalTxOptions.shrincsPayment;
-      if (publicHd && owned.paymentUtxos) {
+      if (publicPayment) {
         finalTxOptions.shrincsPayment = {
           status: publicStatus,
-          addresses: [
-            ...new Set(owned.paymentUtxos.utxos.map((row) => row.address)),
-          ],
+          addresses: owned.paymentUtxos
+            ? [...new Set(owned.paymentUtxos.utxos.map((row) => row.address))]
+            : [account.address],
         };
       }
       if (
@@ -1319,7 +1330,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       );
 
       owned.read.assertCurrent();
-      if (publicHd || owned.account.paymentSuite === 'regtest-shrincs') {
+      if (publicPayment || owned.account.paymentSuite === 'regtest-shrincs') {
         await attachRegtestPaymentParents(result.psbt, owned.read);
         owned.read.assertCurrent();
       }
@@ -1328,7 +1339,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
         (publicStatus as { p2mr?: { genesisHash?: unknown } }).p2mr
           ?.genesisHash;
       if (
-        publicHd &&
+        hdPayment &&
         paymentSuccessorQuote &&
         typeof genesis === 'string' &&
         result.changeAddress &&
