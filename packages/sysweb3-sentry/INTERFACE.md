@@ -120,10 +120,13 @@ operations use the separate role-aware API below, never a service signature.
 
 The separate `./p2mr` export has local payment helpers:
 `generateP2MRPaymentBackup`, `decodeP2MRPaymentBackup`, `paymentP2MRRoot`, `paymentP2MRLeafHash`, and
-`signP2MRPaymentDigest`. The payment backup is network-independent, while the
-root commits the selected chain genesis. The digest signer is a low-level
-wallet primitive: its caller must compute the BIP341 script-path
-`SIGHASH_DEFAULT` digest using all verified prevouts and the approved payment.
+`signP2MRPaymentDigest`. Both the `syspqkey2:` payment backup and the
+P2MR root depend on the selected network's genesis hash. Pass that hash when
+creating or decoding a backup. Keep the original record intact. A different
+prefix cannot convert a backup to a different network or key role.
+
+The wallet must compute the BIP341 script-path `SIGHASH_DEFAULT` digest from
+all verified prevouts and the approved payment before calling the signer.
 It must not expose this signing method to a dapp or sign a caller-provided
 digest without that transaction check.
 
