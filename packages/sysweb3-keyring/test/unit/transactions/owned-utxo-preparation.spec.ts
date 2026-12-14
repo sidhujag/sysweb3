@@ -295,6 +295,19 @@ it('requires ownership and routes real legacy PSBT fee, funding and prevout thro
   expect(psbt.data.inputs[0].finalScriptSig).toBeUndefined();
   expect(ambient).not.toHaveBeenCalled();
 
+  expect(Math.round(quote.fee * 1e8)).toBe(11 + 148 + 2 * 34);
+  // Older accounts lack the public compression marker. Never accept it from a caller.
+  state.accounts.Imported[account.id] = { ...account, p2pkhCompressed: undefined };
+  const restored = await ring.syscoinTransaction.getEstimateSysTransactionFee(
+    {
+      ...request,
+      feeRate: 1e-8,
+      txOptions: { p2pkhFunding: { address: account.address, compressed: true } },
+    },
+    owned(reply).options
+  );
+  expect(Math.round(restored.fee * 1e8)).toBe(11 + 180 + 2 * 34);
+
   advertised = 70000;
   const dishonest = owned(reply);
   await expect(

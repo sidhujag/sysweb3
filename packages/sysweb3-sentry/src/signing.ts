@@ -1,4 +1,4 @@
-import { equal, fail, fromHex, hex, nonzero } from './bytes.js';
+import { fail, fromHex, hex, nonzero } from './bytes.js';
 import {
   decodeSentryTransaction,
   encodeTransaction,
@@ -7,11 +7,9 @@ import {
   payloadBytes,
 } from './codec.js';
 import {
-  PQ_SERVICE_DOMAIN,
   reviewSentryOperation,
   validateSentryOperationRequest,
 } from './review.js';
-import { verifySentrySlhSignature } from './slh-verification.js';
 
 import type {
   SentryImportedKey,
@@ -23,20 +21,21 @@ import type {
 const BLS_BASIC_DST = 'BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_NUL_';
 
 function assertScheme(scheme: SentryScheme): void {
-  if (scheme !== 'bls-basic' && scheme !== 'slh-dsa-shake-128s')
+  if (scheme !== 'bls-basic' && scheme !== 'shrincs-sha256')
     fail('UNSUPPORTED_SCHEME', 'Unsupported Sentry operator scheme');
 }
 
-/** Import is local-only. SLH imports recompute the root, as Core does. */
+/** Core binds the operator credential to the selected network. */
 export async function importSentryOperatorKey(
   scheme: SentryScheme,
-  secretKeyHex: string
+  secretKeyHex: string,
+  genesisHash?: string
 ): Promise<SentryImportedKey> {
   assertScheme(scheme);
   const secret = fromHex(
     secretKeyHex,
     'operator secret key',
-    scheme === 'bls-basic' ? 32 : 64
+    scheme === 'bls-basic' ? 32 : 48
   );
   let publicKey: Uint8Array;
   try {
@@ -46,19 +45,12 @@ export async function importSentryOperatorKey(
       );
       publicKey = await deriveSentryClassicalPublicKey(scheme, secret);
     } else {
-      const { slh_dsa_shake_128s } = await import(
-        '@noble/post-quantum/slh-dsa.js'
-      );
-      const reconstructed = slh_dsa_shake_128s.keygen(secret.slice(0, 48));
+      const { operatorSeed, shrincsKeyOrSignature } = await import('./shrincs-verifier.js');
+      const seed = operatorSeed(secret, genesisHash!);
       try {
-        if (!equal(secret, reconstructed.secretKey))
-          fail(
-            'INVALID_SECRET_KEY',
-            'SLH secret key root does not match its seed'
-          );
-        publicKey = reconstructed.publicKey.slice();
+        publicKey = await shrincsKeyOrSignature('operator', seed);
       } finally {
-        reconstructed.secretKey.fill(0);
+        seed.fill(0);
       }
     }
     return { scheme, publicKey: hex(publicKey), secretKey: hex(secret) };
@@ -71,10 +63,10 @@ export async function importSentryOperatorKey(
   }
 }
 
-/** Explicit seed generation avoids confusing a SLH seed with an encoded key. */
 export async function deriveSentryOperatorKey(
   scheme: SentryScheme,
-  seedHex: string
+  seedHex: string,
+  genesisHash?: string
 ): Promise<SentryImportedKey> {
   assertScheme(scheme);
   const seed = fromHex(
@@ -110,12 +102,9 @@ export async function deriveSentryOperatorKey(
         okm?.fill(0);
       }
     } else {
-      const { slh_dsa_shake_128s } = await import(
-        '@noble/post-quantum/slh-dsa.js'
-      );
-      secret = slh_dsa_shake_128s.keygen(seed).secretKey;
+      secret = seed;
     }
-    return await importSentryOperatorKey(scheme, hex(secret));
+    return await importSentryOperatorKey(scheme, hex(secret), genesisHash);
   } finally {
     seed.fill(0);
     secret?.fill(0);
@@ -170,7 +159,8 @@ export async function signSentryOperation(
     );
   const key = await importSentryOperatorKey(
     importedKey.scheme,
-    importedKey.secretKey
+    importedKey.secretKey,
+    context.chain.genesisHash
   );
   if (
     key.publicKey !== context.node.operatorPublicKey.toLowerCase() ||
@@ -188,13 +178,13 @@ export async function signSentryOperation(
         .sign(basic.hash(digest, BLS_BASIC_DST), secret)
         .toBytes();
     } else {
-      const { slh_dsa_shake_128s } = await import(
-        '@noble/post-quantum/slh-dsa.js'
-      );
-      payload.signature = slh_dsa_shake_128s.sign(digest, secret, {
-        context: new TextEncoder().encode(PQ_SERVICE_DOMAIN),
-        extraEntropy: false,
-      });
+      const { operatorSeed, operatorDigest, shrincsKeyOrSignature } = await import('./shrincs-verifier.js');
+      const seed = operatorSeed(secret, context.chain.genesisHash);
+      try {
+        payload.signature = await shrincsKeyOrSignature('operator', seed, operatorDigest(digest, 2), fromHex(key.publicKey));
+      } finally {
+        seed.fill(0);
+      }
     }
     tx.outputs[outputIndex].scriptHex = hex(opReturn(payloadBytes(payload)));
     const transactionHex = hex(encodeTransaction(tx));
@@ -230,7 +220,7 @@ export async function verifySentryOperation(
     const publicKey = fromHex(
       context.node.operatorPublicKey,
       'operator public key',
-      review.scheme === 'bls-basic' ? 48 : 32
+      48
     );
     if (review.scheme === 'bls-basic') {
       const { bls12_381 } = await import('@noble/curves/bls12-381.js');
@@ -241,12 +231,8 @@ export async function verifySentryOperation(
         publicKey
       );
     }
-    return verifySentrySlhSignature(
-      payload.signature,
-      digest,
-      publicKey,
-      new TextEncoder().encode(PQ_SERVICE_DOMAIN)
-    );
+    const { operatorDigest, verifyShrincs } = await import('./shrincs-verifier.js');
+    return await verifyShrincs('operator', publicKey, operatorDigest(digest, 2), payload.signature);
   } catch {
     return false;
   }

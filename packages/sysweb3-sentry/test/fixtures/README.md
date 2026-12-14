@@ -1,37 +1,21 @@
 # Core compatibility vectors
 
-`core-vectors.json` contains only public synthetic test keys, never wallet keys.
-The 48-byte SLH generation seed is the sequence `00 01 ... 2f`; the BLS private
-scalar is the integer one.
+`generate-core-vectors.cpp` and `generate-management-vectors.cpp` reproduce
+the classical fields in `core-vectors.json` and `management-core-vectors.json`
+with the legacy Dash BLS library. The BLS private scalar is one.
 
-The accompanying C++ generator was compiled against:
+For the SHA-256 profile, compile `generate-shrincs-vectors.cpp` against
+the coordinated Core libraries. Its `pq` object belongs in `core-vectors.json`
+and its other fields in `management-core-vectors.json`. The operator
+credential is the synthetic byte sequence `00 01 ... 2f` on Tanenbaum.
+The fixtures pin the full 140-byte record, digests, owner derivation and
+both operator proofs on rotation. SDK tests compare SHA256d of long
+signatures to keep the vectors small.
 
-* Syscoin legacy BasicSchemeMPL library from current Core
-  `dd1457d89a5906288d0c0813a157413e79f75f6d`;
-* Core PR #609 source `75608d0892de9cfebb8bb0fd7e208162a4596682`, including
-  `pq_global_auth.cpp`, `pq_chainlock_types.cpp`, `slhdsa.cpp`, and Core's
-  bundled SLH-DSA-SHAKE-128s implementation.
-
-It uses Core `CDataStream`, `CHash256`, `GetProviderServiceAuthorizationHash`,
-`GetGlobalAuthContext`, and `slhdsa::SignDeterministic`, not the TypeScript SDK.
-The legacy service preimage omits the signature as `SER_GETHASH` requires.
-Provider payload signatures are domain-specific and these vectors use fabricated
-proTx/prevout hashes, not spendable transactions or on-chain registrations.
-
-The SDK tests compare exact byte preimages, registered-record serialization,
-input hashes, authorization digests, public keys and deterministic signatures in
-both implementations. Separate integration tests use correctly hashed synthetic
-funding transactions for the complete wallet review/sign/verify flow.
-
-`generate-management-vectors.cpp` and `management-core-vectors.json` extend this
-coverage to registration, registrar updates, revocation, owner openings, derived successor roots and global
-operator enrollment/rotation. The generator uses Core CDataStream field layouts,
-Core Bech32 address encoding, the same libsecp256k1 recoverable RFC6979 signing
-routine as CKey::SignCompact, BasicSchemeMPL, and the actual Core global/PQ
-authorization functions. The registrar vector uses Core's native CProUpRegTx and authorization hash. The
-owner keys use Core's wallet derivation with a non-symmetric nonce. Long secondary SLH signatures
-are represented by SHA256d hashes in this fixture to limit checked-in size; the
-SDK tests recompute the full signature and compare its hash.
+`generate-pq-funding-vector.cpp` generates the voter's signature digest,
+vote hash and Base64 vote envelope. `bound-registration-core.json` records
+a mined mode-3 transaction from a disposable Core regtest. The SDK checks its
+compact owner signature and keeps regtest signing disabled in the wallet.
 
 The management funding transaction is a synthetic coinbase with a correctly
 computed transaction ID, enabling full SDK fee review in those vector tests.

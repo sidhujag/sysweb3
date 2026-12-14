@@ -17,9 +17,8 @@ export { PQ_FUNDING_VOTE_BYTES } from './p2mr.js';
 import {
   PQ_FUNDING_VOTE_BYTES,
   PQ_FUNDING_LEAF_OFFSET,
-  verifyP2MRLeafSignature,
   checkSentryP2MRLeafVersion,
-  SENTRY_SLH_P2MR_LEAF_VERSION,
+  SHRINCS_PAYMENT_LEAF_VERSION,
   sentryColdKeyCommitment,
   sentryP2MRRoot,
 } from './p2mr.js';
@@ -31,7 +30,7 @@ export const MAX_GOVERNANCE_VOTE_NODES = 20;
 const FUNDING_DOMAIN = new TextEncoder().encode(
   'SYS_PQ_GOV_PROPOSAL_FUNDING_VOTE_V1'
 );
-const GOVERNANCE_FORMAT = 1;
+const GOVERNANCE_FORMAT = 2;
 const FUNDING_VOTER_AUTHORITY = 1;
 
 interface SigningBlock {
@@ -367,7 +366,7 @@ export function reviewSentryGovernanceVote(
   value: unknown,
   context: SentryGovernanceVoteContext
 ): SentryGovernanceVoteReview {
-  return reviewGovernanceVote(value, context, SENTRY_SLH_P2MR_LEAF_VERSION);
+  return reviewGovernanceVote(value, context, SHRINCS_PAYMENT_LEAF_VERSION);
 }
 
 function reviewGovernanceVote(
@@ -492,19 +491,19 @@ export async function signSentryGovernanceVote(
   const n = review.nodes.find((n) => n.proTxHash === proTxHash);
   if (!n) fail('NODE_MISMATCH', 'Selected voting node was not approved');
   if (review.request.chain.era === 'pq-v4') {
-    if (key.role !== 'voting' || key.scheme !== 'slh-dsa-shake-128s')
+    if (key.role !== 'voting' || key.scheme !== 'shrincs-sha256')
       fail(
         'INVALID_KEY_ROLE',
-        'PQ funding votes require the delegated SLH voting key'
+        'PQ funding votes require the delegated SHRINCS voting key'
       );
     const block = review.signingBlock!;
-    const publicKey = fromHex(key.publicKey, 'voting public key', 32);
+    const publicKey = fromHex(key.publicKey, 'voting public key', 48);
     if (
       sentryP2MRRoot(
         review.request.chain.genesisHash,
         'voting',
         key.publicKey,
-        SENTRY_SLH_P2MR_LEAF_VERSION
+        SHRINCS_PAYMENT_LEAF_VERSION
       ) !== n.votingKeyId
     )
       fail('WRONG_KEY', 'Key does not match the registered voting root');
@@ -512,8 +511,7 @@ export async function signSentryGovernanceVote(
       sentryP2MRRoot(
         review.request.chain.genesisHash,
         'owner',
-        key.publicKey,
-        SENTRY_SLH_P2MR_LEAF_VERSION
+        key.publicKey
       ) === n.ownerCommitment
     )
       fail('KEY_REUSE', 'The voting key exposes the current owner key');
@@ -525,35 +523,17 @@ export async function signSentryGovernanceVote(
       ) === n.boundCollateral.coldKeyCommitment
     )
       fail('KEY_REUSE', 'The voting key exposes the bound cold collateral key');
-    const secret = fromHex(key.secretKey, 'voting secret', 64);
+    const secret = fromHex(key.secretKey, 'voting secret', 48);
     try {
-      const { slh_dsa_shake_128s } = await import(
-        '@noble/post-quantum/slh-dsa.js'
-      );
+      const { shrincsKeyOrSignature } = await import('./shrincs-verifier.js');
       const digest = fromHex(n.digest);
-      const signature = slh_dsa_shake_128s.sign(digest, secret, {
-        context: FUNDING_DOMAIN,
-        extraEntropy: false,
-      });
-      if (
-        !(await verifyP2MRLeafSignature(
-          SENTRY_SLH_P2MR_LEAF_VERSION,
-          publicKey,
-          digest,
-          signature,
-          FUNDING_DOMAIN
-        ))
-      )
-        fail(
-          'SIGNATURE_FAILED',
-          'Signature did not verify against the registered voting key'
-        );
+      const signature = await shrincsKeyOrSignature('voting', secret, digest, publicKey);
       return {
         proTxHash: n.proTxHash,
         collateralOutpoint: n.collateralOutpoint,
         voteSig: base64.encode(
           concat(
-            fundingHeader(block, n, SENTRY_SLH_P2MR_LEAF_VERSION),
+            fundingHeader(block, n, SHRINCS_PAYMENT_LEAF_VERSION),
             publicKey,
             signature
           )
@@ -642,7 +622,7 @@ export async function verifySentryGovernanceVote(
       return false;
     if (pq) {
       const header = fundingHeader(review.signingBlock!, n, leafVersion);
-      const publicKey = signature.subarray(header.length, header.length + 32);
+      const publicKey = signature.subarray(header.length, header.length + 48);
       if (
         !equal(signature.subarray(0, header.length), header) ||
         (n.boundCollateral &&
@@ -653,8 +633,7 @@ export async function verifySentryGovernanceVote(
         sentryP2MRRoot(
           review.request.chain.genesisHash,
           'owner',
-          hex(publicKey),
-          leafVersion
+          hex(publicKey)
         ) === n.ownerCommitment ||
         sentryP2MRRoot(
           review.request.chain.genesisHash,
@@ -664,13 +643,8 @@ export async function verifySentryGovernanceVote(
         ) !== n.votingKeyId
       )
         return false;
-      return await verifyP2MRLeafSignature(
-        leafVersion,
-        publicKey,
-        fromHex(n.digest),
-        signature.subarray(header.length + 32),
-        FUNDING_DOMAIN
-      );
+      const { verifyShrincs } = await import('./shrincs-verifier.js');
+      return await verifyShrincs('voting', publicKey, fromHex(n.digest), signature.subarray(header.length + 48));
     }
     if (signature[0] < 27 || signature[0] > 34) return false;
     const { secp256k1 } = await import('@noble/curves/secp256k1.js');

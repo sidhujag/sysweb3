@@ -1,4 +1,4 @@
-#include <crypto/slhdsa/slhdsa.h>
+// For SHA-256 vectors use generate-shrincs-vectors.cpp.
 #include <crypto/sha256.h>
 #include <hash.h>
 #include <streams.h>
@@ -28,14 +28,5 @@ int main() {
     const std::vector<uint8_t> legacy_digest(legacy_hash.begin(),legacy_hash.end());
     const auto sig=bls::BasicSchemeMPL().Sign(sk,legacy_digest).Serialize(false);
     const auto pub=sk.GetG1Element().Serialize(false);
-    std::printf("{\"legacy\":{\"payloadPreimageHex\":\"%s\",\"inputsHash\":\"%s\",\"authorizationHash\":\"%s\",\"publicKey\":\"%s\",\"signature\":\"%s\"},",hex(payload).c_str(),hex(inputs_hash).c_str(),hex(legacy_hash).c_str(),hex(pub).c_str(),hex(sig).c_str());
-    slhdsa::KeyGenerationSeed seed{}; for(size_t i=0;i<seed.size();++i)seed[i]=i;
-    auto pqkey=slhdsa::GenerateSecretKey(seed);if(!pqkey)return 2;
-    llmq::pq::GlobalKeyRecord record;record.key_version=1;record.activated_height=1440;record.child_key_commitment.generation=1;record.child_key_commitment.first_epoch=7;record.child_key_commitment.tree_id=uniform(0x66);record.child_key_commitment.root=uniform(0x77);if(!pqkey->GetPublicKey(record.public_key))return 3;
-    llmq::pq::ProviderServiceAuthorization authorization;authorization.payload_version=4;authorization.pro_tx_hash=protx;authorization.global_key_version=1;authorization.service.network=llmq::pq::EndpointNetwork::IPV4;authorization.service.address_size=4;authorization.service.address[0]=127;authorization.service.address[3]=1;authorization.service.port=18367;authorization.operator_payout_script=payout;authorization.nevm_address.emplace();std::fill(authorization.nevm_address->begin(),authorization.nevm_address->end(),0x55);authorization.transaction_inputs_hash=inputs_hash;
-    auto digest=llmq::pq::GetProviderServiceAuthorizationHash(genesis,record,authorization);if(!digest)return 4;
-    const auto ctx=llmq::pq::GetGlobalAuthContext(llmq::pq::GlobalAuthPurpose::PROVIDER_SERVICE);slhdsa::Signature pqsig{};if(!slhdsa::SignDeterministic(*pqkey,Span<const uint8_t>{digest->begin(),digest->size()},ctx,pqsig))return 5;
-    CDataStream recordbytes(SER_NETWORK,0);recordbytes<<record;CDataStream childbytes(SER_NETWORK,0);childbytes<<record.child_key_commitment;
-    std::array<uint8_t,64> pqsecret{};if(!pqkey->Export(pqsecret))return 6;
-    std::printf("\"pq\":{\"genesisHash\":\"%s\",\"seed\":\"%s\",\"secretKey\":\"%s\",\"publicKey\":\"%s\",\"globalRecordHex\":\"%s\",\"childKeyCommitmentHex\":\"%s\",\"authorizationHash\":\"%s\",\"contextHex\":\"%s\",\"signature\":\"%s\"}}\n",hex(genesis).c_str(),hex(seed).c_str(),hex(pqsecret).c_str(),hex(record.public_key).c_str(),hex(recordbytes).c_str(),hex(childbytes).c_str(),hex(*digest).c_str(),hex(ctx).c_str(),hex(pqsig).c_str());
+    std::printf("{\"legacy\":{\"payloadPreimageHex\":\"%s\",\"inputsHash\":\"%s\",\"authorizationHash\":\"%s\",\"publicKey\":\"%s\",\"signature\":\"%s\"}}\n",hex(payload).c_str(),hex(inputs_hash).c_str(),hex(legacy_hash).c_str(),hex(pub).c_str(),hex(sig).c_str());
 }

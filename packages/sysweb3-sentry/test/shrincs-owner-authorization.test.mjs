@@ -2,17 +2,26 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
-import { deriveSentryOwnerKey, sentryP2MRRoot, SENTRY_SHRINCS_OWNER_SUITE, SYSCOIN_REGTEST_GENESIS } from '../dist/index.js';
+import { boundCollateralP2MRRoot, deriveSentryOwnerKey, sentryP2MRRoot, SENTRY_SHRINCS_OWNER_SUITE, SYSCOIN_REGTEST_GENESIS } from '../dist/index.js';
+import { decodeSentryTransaction } from '../dist/codec.js';
+import { managementPayload } from '../dist/management-codec.js';
 import { verifyShrincsOwner } from '../dist/shrincs-verifier.js';
 
 const v = JSON.parse(readFileSync(new URL('./fixtures/shrincs-owner.json', import.meta.url)));
 const bytes = (s) => Uint8Array.from(Buffer.from(s, 'hex'));
 
-test('a SHRINCS owner requires a supported release network and owner role', async () => {
+test('regtest owner roots match Core collateral while owner signing still needs a supported release network', async () => {
   const testnet = '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222';
   assert.throws(() => sentryP2MRRoot(testnet, 'payment', v.opening, SENTRY_SHRINCS_OWNER_SUITE));
+  assert.throws(() => sentryP2MRRoot('42'.repeat(32), 'owner', v.opening, SENTRY_SHRINCS_OWNER_SUITE), { code: 'INVALID_NETWORK' });
+  const fixture = JSON.parse(readFileSync(new URL('./fixtures/bound-registration-core.json', import.meta.url)));
+  const { boundCollateral, ownerLeafVersion } = managementPayload(fixture.signedHex, 'register').payload;
+  assert.equal(fixture.genesisHash, SYSCOIN_REGTEST_GENESIS);
+  const bootstrap = sentryP2MRRoot(fixture.genesisHash, 'owner', Buffer.from(boundCollateral.opening).toString('hex'), ownerLeafVersion);
+  const cold = Buffer.from(boundCollateral.coldKeyCommitment).reverse().toString('hex');
+  const collateral = decodeSentryTransaction(fixture.collateralParentHex).outputs[fixture.collateralVout];
+  assert.equal(collateral.scriptHex, '5220' + boundCollateralP2MRRoot(fixture.genesisHash, cold, bootstrap));
   for (const genesis of [SYSCOIN_REGTEST_GENESIS, '42'.repeat(32)]) {
-    assert.throws(() => sentryP2MRRoot(genesis, 'owner', v.opening, SENTRY_SHRINCS_OWNER_SUITE), { code: 'INVALID_NETWORK' });
     const master = v.master + Buffer.from(genesis, 'hex').reverse().toString('hex');
     await assert.rejects(deriveSentryOwnerKey(master, undefined, { scheme: 'shrincs-sha256', crypto: {} }), { code: 'INVALID_NETWORK' });
   }

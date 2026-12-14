@@ -1,6 +1,6 @@
 {
   "name": "@sidhujag/sysweb3-sentry",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Local operator authorization and canonical transaction codecs for Syscoin Sentry nodes",
   "type": "module",
   "sideEffects": false,
@@ -68,7 +68,6 @@
   "dependencies": {
     "@noble/curves": "2.5.0",
     "@noble/hashes": "2.5.0",
-    "@noble/post-quantum": "0.8.0",
     "@scure/base": "2.4.0"
   },
   "devDependencies": {

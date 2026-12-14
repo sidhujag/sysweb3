@@ -13,7 +13,7 @@ export type SentryAuthorityRole =
   | 'owner'
   | 'operator'
   | 'voting';
-export type SentryAuthorityScheme = SentryScheme | 'secp256k1' | 'shrincs-sha256';
+export type SentryAuthorityScheme = SentryScheme | 'secp256k1';
 export interface SentryShrincsOwnerCrypto {
   derivePublicKey(seed: Uint8Array): Promise<Uint8Array>;
   sign(seed: Uint8Array, digest: Uint8Array, context: string): Promise<Uint8Array>;
@@ -80,7 +80,7 @@ export interface SentryRequiredAuthorization {
   id: 'collateral' | 'owner' | 'operator' | 'newOperator';
   role: SentryAuthorityRole;
   scheme: SentryAuthorityScheme;
-  /** Hash160 for secp256k1, complete public key for BLS/SLH. */
+  /** Hash160 for secp256k1, complete public key for BLS/SHRINCS. */
   keyIdentity: string;
   digest: string;
   context?: string;
@@ -104,7 +104,7 @@ export type SentryManagementResponse = {
   | { operation: 'register'; signedAuthorization: null; complete: true }
 );
 export interface SentryOwnerOpening {
-  /** Omission selects the original 0xc2 owner suite. */
+  /** P2MR owners use the SHRINCS suite. */
   nextOwnerLeafVersion?: number;
   pqOwnerOpening?: string;
   pqOwnerCommitment?: string;

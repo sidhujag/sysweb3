@@ -1,115 +1,63 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-
 import { sha256 } from '@noble/hashes/sha2.js';
-import { slh_dsa_shake_128s } from '@noble/post-quantum/slh-dsa.js';
-
 import {
-  decodeP2MRPaymentBackup,
-  generateP2MRPaymentBackup,
-  paymentP2MRLeafHash,
-  paymentP2MRKeyCommitment,
-  paymentP2MRRootFromCommitment,
-  paymentP2MRRoot,
-  signP2MRPaymentDigest,
-  sentryP2MRAddress,
-  verifyP2MRLeafSignature,
-  SENTRY_SLH_P2MR_LEAF_VERSION,
+  decodeP2MRPaymentBackup, deriveP2MRPaymentChildBackup,
+  generateP2MRPaymentBackup, paymentP2MRKeyCommitment, paymentP2MRRoot,
+  paymentP2MRRootFromCommitment, p2mrPaymentBackupFromSeed,
+  sentryP2MRAddress, signP2MRPaymentDigest,
 } from '../dist/p2mr.js';
+import { verifyShrincs } from '../dist/shrincs-verifier.js';
 
-const hex = (bytes) => Buffer.from(bytes).toString('hex');
-const checksum = (bytes) => sha256(sha256(bytes)).subarray(0, 4);
+const genesis = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
+const pub = 'c4ad0efb83fc556a191ceb15c5dd816014af7adef512acf90eb30d7b8ae4072514a655445d3b889ab15d9253db1ad5c0';
+const commitment = 'da39f041063a0390f5346f958350043a6a31bb9e84936f51402d5f9ba5ce93a4';
+const program = '875bc2c4e0cdc22ebac158b6d5ce733d9ab0c82c1b124ebb9db95664a43ce4b8';
+// Core wallet/pqkey_tests.cpp, purpose 8 synthetic master.
+const backup = 'syspqkey2:5350514b020208c4ad0efb83fc556a191ceb15c5dd816014af7adef512acf90eb30d7b8ae4072514a655445d3b889ab15d9253db1ad5c0000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f941152008c340ab4c7f1f124ea67ece42acbcb8590e7ad05ac6ff451d2c2a228651197e8';
+const master = Uint8Array.from({ length: 32 }, (_, n) => n);
+const from = value => Buffer.from(value, 'hex');
 
-test('generated payment backup round-trips through the Core record parser', async () => {
-  const generated = await generateP2MRPaymentBackup();
-  assert.match(generated.backup, /^syspqkey1:[0-9a-f]{214}$/);
-  const parsed = await decodeP2MRPaymentBackup(generated.backup);
-  assert.equal(parsed.publicKey, generated.publicKey);
-  assert.equal(parsed.secretKey.length, 128);
-});
-
-test('Core regtest payment address and backup vector match', async () => {
-  const genesis = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
-  const publicKey = '202122232425262728292a2b2c2d2e2f89fd81fdbb5b94129b14761bdc6bf682';
-  const backup = 'syspqkey1:5350514b010108202122232425262728292a2b2c2d2e2f89fd81fdbb5b94129b14761bdc6bf682000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f89fd81fdbb5b94129b14761bdc6bf6822f10f017';
-  const root = 'a358212096c54a6baf91bb980d8fb4407c030355a205fd552c42b831a7d16296';
-  const parsed = await decodeP2MRPaymentBackup(backup);
-  assert.equal(parsed.publicKey, publicKey);
-  const commitment = paymentP2MRKeyCommitment(genesis, publicKey);
-  assert.match(commitment, /^[0-9a-f]{64}$/);
-  assert.notEqual(commitment, publicKey);
-  assert.equal(paymentP2MRRootFromCommitment(genesis, commitment), root);
-  assert.equal(paymentP2MRRoot(genesis, publicKey), root);
-  assert.equal(
-    sentryP2MRAddress(root, 'bcrt'),
-    'bcrt1z5dvzzgykc49xhtu3hwvqmra5gp7qxq645gzl64fvg2urrf73v2tqn9pwue'
-  );
-});
-
-test('Core payment backup signs only the payment P2MR leaf', async () => {
-  const key = slh_dsa_shake_128s.keygen(Uint8Array.from({ length: 48 }, (_, i) => i + 1));
-  const payload = Buffer.concat([
-    Buffer.from('5350514b010108', 'hex'),
-    Buffer.from(key.publicKey),
-    Buffer.from(key.secretKey),
-  ]);
-  const backup = 'syspqkey1:' + hex(Buffer.concat([payload, checksum(payload)]));
-  const genesis = '01'.repeat(32);
+test('Core payment-only record, commitment, address and stateless witness', async () => {
+  assert.deepEqual(await p2mrPaymentBackupFromSeed(master, genesis), { backup, publicKey: pub });
+  assert.deepEqual(await decodeP2MRPaymentBackup(backup, genesis), { publicKey: pub });
+  assert.equal(paymentP2MRKeyCommitment(genesis, pub), commitment);
+  assert.equal(paymentP2MRRoot(genesis, pub), program);
+  assert.equal(paymentP2MRRootFromCommitment(genesis, commitment), program);
+  assert.equal(sentryP2MRAddress(program, 'bcrt'), 'bcrt1zsadu938qehpzawkptzmdtnnn8kdtpjpvrvfyawuah9txffpuujuqnlz4a4');
   const digest = '42'.repeat(32);
-  const parsed = await decodeP2MRPaymentBackup(backup);
-  assert.equal(parsed.publicKey, hex(key.publicKey));
-  assert.equal(parsed.secretKey, hex(key.secretKey));
-
-  const result = await signP2MRPaymentDigest(backup, genesis, digest, 'sys');
-  assert.equal(result.publicKey, parsed.publicKey);
-  assert.equal(result.witness.length, 4);
-  assert.equal(result.witness[0].length, 7856 * 2);
-  assert.equal(result.witness[1], parsed.publicKey);
-  assert.match(result.witness[2], /^5320[0-9a-f]{64}20[0-9a-f]{64}ac$/);
-  assert.match(result.witness[3], /^c3[0-9a-f]{64}$/);
-  assert.equal(result.leafHash, paymentP2MRLeafHash(genesis, parsed.publicKey));
-  assert.ok(paymentP2MRRoot(genesis, parsed.publicKey));
-  assert.equal(
-    slh_dsa_shake_128s.verify(
-      Buffer.from(result.witness[0], 'hex'),
-      Buffer.from(digest, 'hex'),
-      key.publicKey,
-      { context: new TextEncoder().encode('SYS_P2MR_SLH128S_SPEND_V1') }
-    ),
-    true
-  );
-
-  const changed = Buffer.from(payload);
-  changed[6] = 2;
-  await assert.rejects(
-    decodeP2MRPaymentBackup('syspqkey1:' + hex(Buffer.concat([changed, checksum(changed)]))),
-    /payment backup/
-  );
-  await assert.rejects(
-    decodeP2MRPaymentBackup(backup.slice(0, -2) + '00'),
-    /payment backup/
-  );
-  const mismatchedKey = Buffer.from(payload);
-  mismatchedKey[38] ^= 1;
-  await assert.rejects(
-    decodeP2MRPaymentBackup('syspqkey1:' + hex(Buffer.concat([mismatchedKey, checksum(mismatchedKey)]))),
-    /does not match/
-  );
-  key.secretKey.fill(0);
+  const signed = await signP2MRPaymentDigest(backup, genesis, digest, 'bcrt');
+  assert.equal(signed.address, sentryP2MRAddress(program, 'bcrt'));
+  assert.deepEqual(signed.witness.map(item => item.length / 2), [5777, 48, 68, 33]);
+  assert.equal(signed.witness[3].slice(0, 2), 'c5');
+  const signature = from(signed.witness[0]);
+  assert.equal(await verifyShrincs('payment', from(pub), from(digest), signature), true);
+  assert.equal(await verifyShrincs('voting', from(pub), from(digest), signature), false);
+  await assert.rejects(signP2MRPaymentDigest(backup, genesis, '99'.repeat(32), 'bcrt',
+    async () => signed.witness[0]), /signature/);
 });
 
-test('SLH verifier rejects malformed lengths before Noble verification', async () => {
-  const leaf = SENTRY_SLH_P2MR_LEAF_VERSION;
-  const key = new Uint8Array(32);
-  const digest = new Uint8Array(32);
-  const context = new TextEncoder().encode('SYS_P2MR_SLH128S_SPEND_V1');
-  for (const length of [0, 7855, 7857]) {
-    const signature = new Uint8Array(length);
-    assert.throws(() => slh_dsa_shake_128s.verify(signature, digest, key, { context }));
-    assert.equal(await verifyP2MRLeafSignature(leaf, key, digest, signature, context), false);
+test('a valid checksum alone cannot authorize another purpose, network, key or master', async () => {
+  const original = from(backup.slice(10));
+  for (const index of [6, 7, 55, 87, 119]) {
+    const copy = Buffer.from(original);
+    copy[index] ^= 1;
+    if (index !== 119) copy.set(sha256(sha256(copy.subarray(0,119))).subarray(0,4),119);
+    await assert.rejects(decodeP2MRPaymentBackup('syspqkey2:' + copy.toString('hex'), genesis));
   }
-  const signature = new Uint8Array(7856);
-  assert.equal(await verifyP2MRLeafSignature(leaf, key.subarray(1), digest, signature, context), false);
-  assert.equal(await verifyP2MRLeafSignature(leaf, key, digest, signature, context), false);
-  assert.equal(await verifyP2MRLeafSignature(0xff, key, digest, signature, context), false);
+  await assert.rejects(decodeP2MRPaymentBackup(backup, '01'.repeat(32)));
+  await assert.rejects(decodeP2MRPaymentBackup(backup.toUpperCase(), genesis));
+  await assert.rejects(decodeP2MRPaymentBackup(backup.replace('syspqkey2:', 'syspqkey1:'), genesis));
+  assert.throws(() => paymentP2MRKeyCommitment(genesis, '00'.repeat(48)));
+  assert.throws(() => paymentP2MRKeyCommitment(genesis, '42'.repeat(32)));
+  assert.throws(() => paymentP2MRRootFromCommitment(genesis, '00'.repeat(32)));
+});
+
+test('generated payment-only backups remain bound to their chain and receive branch', async () => {
+  const { backup, publicKey } = await generateP2MRPaymentBackup(genesis);
+  assert.deepEqual(await decodeP2MRPaymentBackup(backup, genesis), { publicKey });
+  assert.equal(await deriveP2MRPaymentChildBackup(backup, genesis, 0, 0), backup);
+  const next = await deriveP2MRPaymentChildBackup(backup, genesis, 1, 0);
+  assert.notEqual((await decodeP2MRPaymentBackup(next, genesis)).publicKey, publicKey);
+  await assert.rejects(deriveP2MRPaymentChildBackup(backup, '11'.repeat(32), 1, 0));
 });

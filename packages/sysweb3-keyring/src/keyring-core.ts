@@ -2934,7 +2934,7 @@ export class KeyringCore<
       );
       if (
         !backup.startsWith('sysshrincsdev1:') &&
-        !backup.startsWith('syspqkey1:')
+        !backup.startsWith('syspqkey2:')
       )
         throw new Error('No payment backup for this account');
       return backup;
@@ -2971,7 +2971,7 @@ export class KeyringCore<
   public async deriveP2MRPaymentWindow(
     range: PaymentWindowRequest & {
       accountIndex?: number;
-      suite?: 'regtest-shrincs' | 'slh';
+      suite?: 'regtest-shrincs' | 'core-shrincs';
       paymentKeyDerivation?: PaymentKeyDerivation;
     }
   ) {
@@ -3006,11 +3006,11 @@ export class KeyringCore<
       return this.withPaymentSource(selected, derive);
     }
     if (
-      range.suite === 'slh' &&
+      range.suite === 'core-shrincs' &&
       range.paymentKeyDerivation === 'slip27-shrincs-v1'
     )
       throw new Error('SHRINCS derivation requires the SHRINCS payment suite');
-    if (range.suite === 'slh' || scheme === 'pali-development-v1')
+    if (range.suite === 'core-shrincs' || scheme === 'pali-development-v1')
       return derive(
         (
           await this.generatePaymentBackup(
@@ -3135,11 +3135,11 @@ export class KeyringCore<
   }
 
   public generateP2MRPaymentBackup() {
-    return this.generatePaymentBackup('slh');
+    return this.generatePaymentBackup('core-shrincs');
   }
 
   private async generatePaymentBackup(
-    suite: 'regtest-shrincs' | 'slh',
+    suite: 'regtest-shrincs' | 'core-shrincs',
     fixedIndex?: number
   ) {
     if (!this.isUnlocked()) throw new Error('Wallet must be unlocked');
@@ -3185,7 +3185,7 @@ export class KeyringCore<
       sessionGuard();
       const current = this.getVault().activeNetwork;
       if (
-        suite === 'slh' &&
+        suite === 'core-shrincs' &&
         paymentP2MRNetwork(current).genesisHash !== genesisHash
       )
         throw new Error('Payment account creation network changed');
@@ -3238,7 +3238,7 @@ export class KeyringCore<
         const scheme =
           suite === 'regtest-shrincs'
             ? 'SHRINCS-SHA256-regtest'
-            : 'SLH-DSA-SHAKE-128s';
+            : 'SHRINCS-SHA256';
         const path = `PALI/P2MR/${scheme}/payment/v1/${genesisHash}/account/${index}/receive/0`;
         const child = CryptoJS.HmacSHA512(path, root);
         const seed = new Uint8Array(48);
@@ -3261,7 +3261,10 @@ export class KeyringCore<
               return { backup, publicKey, paymentDerivationIndex: index };
             continue;
           }
-          const key = await p2mrPaymentBackupFromSeed(seed);
+          const key = await p2mrPaymentBackupFromSeed(
+            seed.subarray(0, 32),
+            genesisHash
+          );
           assertCurrent();
           const address = paymentAddressForPublicKey(
             genesisHash,
@@ -3884,7 +3887,8 @@ export class KeyringCore<
                       this.shrincsPorts.signReservedPaymentSuccessor,
                   }
                 : undefined,
-              read?.getPaymentSuccessorOrigin
+              read?.getPaymentSuccessorOrigin,
+              read?.reviewedSysxTransfer
             )
           ),
       };
@@ -3921,19 +3925,26 @@ export class KeyringCore<
                 : undefined
             ),
         };
-      } else if (decrypted.startsWith('syspqkey1:')) {
+      } else if (decrypted.startsWith('syspqkey2:')) {
         const accountAddress =
           vault.accounts[KeyringAccountType.Imported][accountId].address;
         signerForUse = {
-          sign: (psbt: Psbt) =>
-            signP2MRPaymentPsbt(
+          sign: async (psbt: Psbt) => {
+            await requirePublicShrincsPaymentNetwork(
+              vault.activeNetwork,
+              this.shrincsPorts,
+              assertCurrent
+            );
+            return signP2MRPaymentPsbt(
               psbt,
               decrypted,
               vault.activeNetwork,
               accountAddress,
               this.signP2MRPayment,
-              assertCurrent
-            ),
+              assertCurrent,
+              read?.reviewedSysxTransfer
+            );
+          },
         };
       } else {
         // Treat as WIF single-address signer wrapper exposing sign(psbt)
@@ -4722,6 +4733,7 @@ export class KeyringCore<
         ...account,
         paymentProfile: 'p2mr-hd-v1' as const,
         address: window.receive[0]!.address,
+        paymentCommitment: window.paymentCommitment,
         xpub: window.descriptor,
       };
     }
@@ -4971,7 +4983,7 @@ export class KeyringCore<
     const vault = this.getVault();
     const { accounts } = vault;
     if (
-      privKey.startsWith('syspqkey1:') ||
+      privKey.startsWith('syspqkey2:') ||
       privKey.startsWith('sysshrincsdev1:')
     ) {
       if (options?.utxoAddressType)
@@ -5013,6 +5025,7 @@ export class KeyringCore<
       };
       return imported satisfies IKeyringAccountState;
     }
+    let p2pkhCompressed = false;
     let importedAccountValue: {
       address: string;
       privateKey: string;
@@ -5133,6 +5146,7 @@ export class KeyringCore<
           // Choose address type based on options or default behavior
           let addrObj;
           if (options?.utxoAddressType === 'p2pkh') {
+            p2pkhCompressed = keyPair.compressed;
             addrObj = bjs.payments.p2pkh({
               pubkey: keyPair.publicKey,
               network: bitcoinNetwork,
@@ -5289,6 +5303,7 @@ export class KeyringCore<
         return CryptoJS.AES.encrypt(privateKey, sessionPwd).toString();
       }),
       xpub: publicKey,
+      ...(p2pkhCompressed && { p2pkhCompressed }),
       assets: {
         syscoin: [],
         ethereum: [],
