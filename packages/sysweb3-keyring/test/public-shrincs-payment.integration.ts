@@ -1,4 +1,5 @@
 import { INetworkType } from '@sidhujag/sysweb3-network';
+import { paymentP2MRRootFromCommitment } from '@sidhujag/sysweb3-sentry/p2mr';
 import { SHRINCS_WORKER_BASE64 } from '@sidhujag/sysweb3-sentry/shrincs-worker-bytes';
 import { Psbt, Transaction } from 'bitcoinjs-lib';
 import * as syscoinjs from 'syscoinjs-lib';
@@ -117,6 +118,20 @@ test.each([
         ports,
         current
       );
+      expect(
+        paymentP2MRRootFromCommitment(genesisHash, page.paymentCommitment!)
+      ).toBe(page.receive[0]!.root);
+      expect(
+        (
+          await derivePaymentWindow(
+            source,
+            network,
+            { receiveStart: 1, changeStart: 1, count: 1 },
+            ports,
+            current
+          )
+        ).paymentCommitment
+      ).toBeUndefined();
       const offline = {
         deriveRegtestShrincsPaymentPublicKey:
           ports.deriveRegtestShrincsPaymentPublicKey,
@@ -424,6 +439,96 @@ test.each([
         expect(signature).toHaveLength(5777);
         expect(signature[0]).toBe(0xff);
       }
+
+      // A v142 parent assigns 0.1 SYSX to output zero. The v141 burn uses
+      // output one, with native change returned to the same funding script.
+      const recipient = '11'.repeat(20);
+      const makeBurn = (
+        asset = '86c340010008',
+        script = parent.outs[0]!.script,
+        value = 100000n,
+        withChange = false
+      ) => {
+        const funding = parent.clone();
+        funding.version = 142;
+        funding.outs[0]!.value = value;
+        funding.addOutput(Buffer.from('6a0701' + asset, 'hex'), 0n);
+        const burn = new Psbt();
+        burn.setVersion(141);
+        burn.addInput({
+          hash: funding.getHash(),
+          index: 0,
+          nonWitnessUtxo: funding.toBuffer(),
+        });
+        burn.addOutput({ script, value: 90000n });
+        burn.addOutput({
+          script: Buffer.from(
+            (withChange ? '6a1e0186c340020008010814' : '6a1c0186c34001010814') +
+              recipient,
+            'hex'
+          ),
+          value: 0n,
+        });
+        return burn;
+      };
+      const review = (burn: Psbt) => ({
+        chainId,
+        recipient: '0x' + recipient,
+        amount: '10000000',
+        feeSatoshis: '10000',
+        unsignedHash: Buffer.from(
+          syscoinjs.utils.bitcoinjs.crypto.hash256(
+            burn.data.globalMap.unsignedTx.toBuffer()
+          )
+        ).toString('hex'),
+      });
+      const signBurn = (burn: Psbt, grant?: ReturnType<typeof review>) =>
+        signPaymentWindowPsbt(
+          burn,
+          source,
+          page.descriptor,
+          network,
+          ports,
+          current,
+          undefined,
+          undefined,
+          [],
+          undefined,
+          undefined,
+          grant
+        );
+      const walletBurn = makeBurn();
+      const grant = review(walletBurn);
+      sign.mockClear();
+      for (const updated of [
+        undefined,
+        { ...grant, chainId: chainId === 57 ? 5700 : 57 },
+        { ...grant, recipient: '0x' + '22'.repeat(20) },
+        { ...grant, amount: '1' },
+        { ...grant, feeSatoshis: '0' },
+        { ...grant, unsignedHash: '00'.repeat(32) },
+      ] as const)
+        await expect(signBurn(walletBurn, updated)).rejects.toThrow();
+      for (const unapproved of [
+        makeBurn('86c341010008'),
+        makeBurn('86c340010012'),
+        makeBurn('86c340010008', undefined, undefined, true),
+        makeBurn(undefined, psbt.txOutputs[0]!.script),
+        makeBurn(undefined, undefined, 99000n),
+      ])
+        await expect(
+          signBurn(unapproved, review(unapproved))
+        ).rejects.toThrow();
+      expect(sign).not.toHaveBeenCalled();
+      expect(walletBurn.data.inputs[0]!.finalScriptWitness).toBeUndefined();
+      await signBurn(walletBurn, grant);
+      expect(walletBurn.extractTransaction().ins[0]!.witness[0]).toHaveLength(
+        5777
+      );
+      expect(sign).toHaveBeenCalledTimes(1);
+      const sysxChange = makeBurn('86c340010012', undefined, undefined, true);
+      await signBurn(sysxChange, review(sysxChange));
+      expect(sign).toHaveBeenCalledTimes(2);
     } finally {
       source.destroy();
     }

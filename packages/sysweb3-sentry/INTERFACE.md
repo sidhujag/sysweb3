@@ -4,7 +4,7 @@ Package: `@sidhujag/sysweb3-sentry`. Operator secrets remain local to Pali and
 never appear in a dapp request/response. There is no arbitrary-hash signing API.
 
 ```ts
-type SentryScheme = 'bls-basic' | 'slh-dsa-shake-128s';
+type SentryScheme = 'bls-basic' | 'shrincs-sha256';
 type SentryEra = 'legacy-v3' | 'pq-v4';
 interface SentryChain {
   genesisHash: string; // 32-byte display-order hex, trusted configured chain
@@ -12,7 +12,7 @@ interface SentryChain {
 }
 interface SentryNodeState {
   proTxHash: string; // 32-byte display-order hex
-  operatorPublicKey: string; // 48-byte BLS or 32-byte SLH public key hex
+  operatorPublicKey: string; // 48-byte BLS or SHRINCS public key hex
   service: string; // IPv4:port or [IPv6]:port
   operatorPayoutScript: string; // exact script hex, empty means unset
   nevmAddress: string; // 0x + 20 bytes, or '' (explicitly unregistered)
@@ -21,11 +21,11 @@ interface SentryNodeState {
   collateralOutpoint?: {txid: string; vout: number}; // wallet requires/protects it
 }
 interface SentryPQRecord {
-  version: number; // currently 1
-  profile: number; // currently 1 (SLH-DSA-SHAKE-128s)
+  version: number; // 2
+  profile: number; // 1 (SHRINCS-SHA256)
   keyVersion: number;
   publicKey: string;
-  childKeyCommitmentHex: string; // exact canonical 80-byte Core commitment
+  childKeyCommitmentHex: string; // 80 bytes, version 1, profile 2, use cap 235, depth 16
   activatedHeight: number;
 }
 interface SentryOperationRequest {
@@ -83,15 +83,12 @@ Exports (synchronous codec/review, asynchronous crypto to allow lazy loading):
   except the inserted operator signature and fee-input script/witness. Relays
   MUST use this (or an equivalent comparison) in addition to signature checks:
   Core's operator authorization intentionally does not commit fee outputs.
-* `importSentryOperatorKey(scheme, secretKeyHex): Promise<SentryImportedKey>`
-  returns `{scheme, publicKey, secretKey}`; secret is a normalized hex string for
-  LOCAL encrypted storage only. BLS key is 32 bytes; SLH key is the exact 64-byte
-  Core key (or 48-byte generation seed via separate `deriveSentryOperatorKey`).
-* `deriveSentryOperatorKey(scheme, seedHex): Promise<SentryImportedKey>` generates
-  deterministic keys from exactly 32 BLS seed bytes or 48 SLH seed bytes, not
-  SA SHA2 keys. BLS matches Core `BasicSchemeMPL::KeyGen` using its exact
-  HKDF-SHA256 salt, IKM suffix, expansion and scalar-field reduction; it does
-  not treat the seed as a private scalar or use Noble's 48-byte entropy API.
+* `importSentryOperatorKey(scheme, secretKeyHex, genesisHash?)` accepts a
+  32-byte BLS key or a 48-byte SHRINCS operator credential. Supply the trusted
+  genesis hash for SHRINCS. Keep returned secrets in local encrypted storage.
+* `deriveSentryOperatorKey(scheme, seedHex, genesisHash?)` derives the BLS
+  secret using Core's BasicSchemeMPL key generation from a 32-byte seed.
+  For SHRINCS it takes the same credential and genesis as import.
 * `signSentryOperation(request, context, importedKey): Promise<SentryOperationResponse>`
   repeats review, verifies key matches registration, locally signs the decoded
   protocol authorization and inserts the signature without changing other bytes.
@@ -106,7 +103,7 @@ Exports (synchronous codec/review, asynchronous crypto to allow lazy loading):
   txid, weight and virtualSize for public fee-signing integration.
 * `estimateSentrySignedVBytes(request)` returns conservative P2PKH/P2WPKH
   funding size. Allzero operator signature placeholders already occupy the
-  exact final 96/7856 bytes. Arbitrary multisig needs its own estimator.
+  exact final 96/5777 bytes. Arbitrary multisig needs its own estimator.
 
 The package uses ESM for the current noble libraries. Import it statically in a
 bundler/ESM app or with `await import('@sidhujag/sysweb3-sentry')` in CommonJS.
@@ -144,15 +141,15 @@ supports `register`, `updateRegistrar`, `revoke`, `registerOperator` and
   `getSentryManagementCapabilities`.
 * Review/verification: `reviewSentryManagementOperation`,
   `verifySentryManagementOperation`, `matchesSentryManagementIntent`.
-* Local-only keys: `importSentryAuthorityKey(role, scheme, secretKeyHex)`;
+* Local-only keys: `importSentryAuthorityKey(role, scheme, secretKeyHex, ownerCrypto?, genesisHash?)`;
   `role` is owner/operator/collateral/voting, `scheme` adds secp256k1.
 * Local signing: `signSentryManagementOperation(request, context, key,
-  authorizationId?)`. It fills exactly one required authorization slot. Its
+  authorizationId?, ownerCrypto?)`. It fills exactly one required authorization slot. Its
   response has `complete: false` until all role-specific signatures verify.
   The fee-payer signs inputs only after `complete: true`.
 
 Review returns all public fields and an `authorizations` list with ID, role,
-scheme, key identity, digest, FIPS context and whether signature bytes are
+scheme, key identity, digest, signature context and whether signature bytes are
 present. `signed` is a presence marker, not a substitute for verification.
 Wallet UI chooses local keys by role and must not offer an operator key as an
 owner/collateral key. Never forward the key object into a dapp message.
@@ -161,7 +158,7 @@ An enrolled owner's `pqOwnerRecord.commitment` is the raw 32-byte root.
 `keyVersion` tracks rotations and `derivationNonce` uses Core RPC display
 order. The update provides `pqOwnerOpening`, `pqOwnerCommitment` (the
 successor), and `pqOwnerDerivationNonce`. An automatic successor must match
-the locally derived key for that nonce and the next owner version. Every incumbent PQ owner authorization in TX82 and TX86 carries the P2MR leaf version before the opening. SLH-DSA uses `0xc2`. SHRINCS uses `0xc6`. On mainnet and testnet, pass the result of `readShrincsOwnerReleaseProfile(chainId, trustedCoreStatus)` as `context.shrincsOwnerReleaseProfile`. Resolve a fresh next-block status through the wallet before review and signing. The profile checks the release payment suite and owner activation for the same network. Initial enrollment records a root without an opening. A zero
+the locally derived key for that nonce and the next owner version. TX82 and TX86 use owner suite `0xc6` before the 48-byte opening. Spendable P2MR leaves use `0xc4`. On mainnet and testnet, pass the result of `readShrincsOwnerReleaseProfile(chainId, trustedCoreStatus)` as `context.shrincsOwnerReleaseProfile`. Resolve a fresh next-block status through the wallet before review and signing. The profile checks the release payment suite and owner activation for the same network. Initial enrollment records a root without an opening. A zero
 nonce is an explicit transfer. The voting state stores `pqVotingCommitment`.
 Funding a new collateral output or rolling one over requires the caller's
 independent `approvedCollateralScript` in trusted wallet context. When inspection returns
@@ -206,7 +203,10 @@ voter, who may receive its first commitment in the owner update.
 
 PQ operator `candidate` includes the exact canonical child-tree commitment and
 must have activation height zero. The node's separate setup process generates
-the corresponding WOTS tree; this transaction codec does not invent one.
+the scheduled SHRINCS tree. TX86 version 3 rotation requires separate
+`operator` and `newOperator` authorizations in addition to the owner proof.
+The 140-byte global record begins with `02000100` and the child commitment
+begins with `01000200eb001000`. Reject the older 124-byte record.
 
 ## Legacy governance funding votes
 
@@ -274,13 +274,15 @@ before the signing block. Later owner rotations retain that first height.
 The signed digest includes
 the genesis, anchor, sentry, delegate version, P2MR leaf version, delegate
 root, activation height and vote.
-`voteSig` encodes the 7,963-byte funding-voter envelope. Its first two bytes identify format
-1 and funding-voter authority 1. The P2MR leaf version precedes the public
-key. A legacy response uses a 65-byte compact signature.
+`voteSig` encodes the 5,900-byte funding-voter envelope. Format 2 and funding-voter
+authority 1 occupy the first two bytes. Byte 74 is `0xc4`, followed by the
+48-byte voting public key and 5,777-byte stateless signature.
+`importSentryVotingBackup(backup, genesisHash)` checks the Core purpose-1
+backup and derives only the role-specific voting key. A legacy response uses a 65-byte compact signature.
 
 
 ### Registering previously funded PQ collateral
 
-The cold custodian generates a bound collateral address in Core and supplies the public cold key commitment and bootstrap owner root. The bootstrap wallet reviews the confirmed output, signs the exact registration transaction and installs a fresh live owner key. It keeps its owner master for later management. Registration leaves the collateral unspent. Only the cold wallet can spend it. The SDK exposes `boundCollateralDescriptorFromBackup` and `signBoundCollateralSpendDigest` for a custodian implementing the cold spending path. Pali uses its owner master and ordinary P2MR payment account for registration approvals and fees.
+For mode 3 the cold custodian generates a bound collateral address in Core and supplies the public cold key commitment and bootstrap owner root. The bootstrap wallet reviews the confirmed output, signs the exact registration transaction and installs a fresh live owner key. It keeps its owner master for later management. Registration leaves the collateral unspent. Only the cold wallet can spend it. The SDK exposes `boundCollateralDescriptorFromBackup` and `signBoundCollateralSpendDigest` for a custodian implementing the cold spending path. Pali uses its owner master and ordinary P2MR payment account for registration approvals and fees.
 
-For every internally funded P2MR registration, pass the new destination’s `fundingCollateralKeyCommitment` to `buildSentryRegistration`. Core mode 2 carries the commitment in the transaction and the SDK checks it against the designated collateral output and chain genesis. Include `fundingOutpoint` to select a specific PAYMENT coin. Omit it for ordinary coin selection. Cold commitments use Core RPC display order. Owner roots use raw 32-byte witness-program order.
+For every internally funded P2MR registration, pass the new destination’s `fundingCollateralKeyCommitment` to `buildSentryRegistration`. Core mode 4 carries the commitment in the transaction and the SDK checks it against the designated collateral output and chain genesis. Include `fundingOutpoint` to select a specific PAYMENT coin. Omit it for ordinary coin selection. Cold commitments use Core RPC display order. Owner roots use raw 32-byte witness-program order.

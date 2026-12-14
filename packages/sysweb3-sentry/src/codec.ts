@@ -31,7 +31,7 @@ export const UPDATE_SERVICE_TX_VERSION = 81;
 export const LEGACY_SERVICE_VERSION = 3;
 export const PQ_SERVICE_VERSION = 4;
 export const BLS_SIGNATURE_SIZE = 96;
-export const PQ_SIGNATURE_SIZE = 7856;
+export const PQ_SIGNATURE_SIZE = 5777;
 const MAX_INPUTS_OUTPUTS = 256;
 const MAX_SCRIPT = 10_000;
 
@@ -442,7 +442,7 @@ export function validateOwnerRecord(
     return;
   }
   if (
-    (owner.leafVersion !== undefined && owner.leafVersion !== 0xc2 && owner.leafVersion !== 0xc6) ||
+    (owner.leafVersion !== undefined && owner.leafVersion !== 0xc6) ||
     uint(owner.keyVersion, 32, 'owner key version') === 0 ||
     !Number.isSafeInteger(owner.activatedHeight) ||
     owner.activatedHeight < 0 ||
@@ -468,7 +468,7 @@ export function validateNode(node: SentryNodeState, chain: SentryChain): void {
   const pk = fromHex(
     node.operatorPublicKey,
     'operator public key',
-    chain.era === 'pq-v4' ? 32 : 48
+    48
   );
   if (!nonzero(pk))
     fail('INVALID_PUBLIC_KEY', 'Operator public key cannot be zero');

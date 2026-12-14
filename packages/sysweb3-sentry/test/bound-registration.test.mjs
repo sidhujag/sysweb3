@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
+import { signWithOwner, shrincsOwnerReleaseProfile } from './owner-crypto.mjs';
+import { shrincsKeyOrSignature, verifyShrincs } from '../dist/shrincs-verifier.js';
 import {
   boundCollateralP2MRRoot,
   boundCollateralSpendLeaf,
@@ -18,7 +20,6 @@ import {
   bindSentryOwnerDraft,
   reviewSentryOwnerDraft,
   reviewSentryManagementOperation,
-  signSentryManagementOperation,
   verifySentryManagementOperation,
   matchesSentryManagementIntent,
 } from '../dist/index.js';
@@ -48,9 +49,10 @@ const ctx = {
   previousTransactions: [funding],
   maxFeeSatoshis: '10000',
   allowOwnerPreparation: true,
+  shrincsOwnerReleaseProfile,
 };
 const reverse = (h) => Buffer.from(h, 'hex').reverse().toString('hex');
-const cold = sentryColdKeyCommitment(GENESIS, 'a8'.repeat(32));
+const cold = sentryColdKeyCommitment(GENESIS, 'a8'.repeat(48));
 
 test('bound cold leaf matches the independent TapLeaf/TapBranch vector', () => {
   const args = [
@@ -61,7 +63,7 @@ test('bound cold leaf matches the independent TapLeaf/TapBranch vector', () => {
   assert.equal(boundCollateralSpendLeaf(...args).length, 101);
   assert.equal(
     boundCollateralP2MRRoot(...args),
-    '61bd359d51576840b967ccbfb494be1cf71b5be7e2d8baf61d25b9478d4fd37f'
+    '0368911a26601df267966a6d8624bdb3896efe78813c0b436c47bcaab19f0c60'
   );
 });
 test('blinded external registration signs the actual reviewed transaction and preserves the external coin', async () => {
@@ -131,7 +133,7 @@ test('blinded external registration signs the actual reviewed transaction and pr
     /collateral/
   );
   const req = bindSentryOwnerDraft(draft, context, fields),
-    result = await signSentryManagementOperation(req, context, owner, 'owner');
+    result = await signWithOwner(req, context, owner, 'owner');
   const signed = { ...req, transactionHex: result.transactionHex };
   assert.equal(result.complete, true);
   assert.equal(getSentryBoundRegistrationColdKeyCommitment(signed.transactionHex), cold);
@@ -156,7 +158,7 @@ test('blinded external registration signs the actual reviewed transaction and pr
 });
 test('selected registration funding binds the named input and a separate committed cold output', () => {
   const pay = previousTransaction(
-    '5220' + sentryP2MRRoot(GENESIS, 'payment', '12'.repeat(32))
+    '5220' + sentryP2MRRoot(GENESIS, 'payment', '12'.repeat(48))
   );
   const selected = { txid: decodeSentryTransaction(pay).txid, vout: 0 };
   const target =
@@ -207,7 +209,7 @@ test('selected registration funding binds the named input and a separate committ
     /cold collateral/
   );
 });
-test('ordinary and selected funded collateral authenticate the Core mode-2 commitment and designated output', () => {
+test('ordinary and selected funded collateral authenticate the Core mode-4 commitment and designated output', () => {
   const commitment = Array.from({ length: 32 }, (_, i) =>
     (i + 1).toString(16).padStart(2, '0')
   ).join('');
@@ -231,7 +233,7 @@ test('ordinary and selected funded collateral authenticate the Core mode-2 commi
     'register'
   );
   const raw = managementPayloadBytes(payload);
-  assert.equal(Buffer.from(raw.subarray(0, 6)).toString('hex'), '030000000200');
+  assert.equal(Buffer.from(raw.subarray(0, 6)).toString('hex'), '030000000400');
   assert.equal(
     Buffer.from(raw.subarray(-33)).toString('hex'),
     reverse(commitment) + '00'
@@ -311,7 +313,7 @@ test('ordinary and selected funded collateral authenticate the Core mode-2 commi
           fundingCollateralKeyCommitment: undefined,
         }),
       }),
-    /funded registration mode/
+    /Unknown node type or mode/
   );
   assert.throws(
     () =>
@@ -370,15 +372,15 @@ test('verified Core bound key backup retains the bootstrap root and produces the
   const {
     boundCollateralDescriptorFromBackup,
     signBoundCollateralSpendDigest,
-    verifyP2MRLeafSignature,
   } = await import('../dist/index.js');
-  const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
-  const key = slh_dsa_shake_128s.keygen(new Uint8Array(48).fill(5));
+  const master = Buffer.alloc(32, 5);
+  const genesis = Buffer.from(reverse(GENESIS), 'hex');
+  const seed = createHmac('sha512', master).update('SYS_WALLET_SHRINCS_COLD_V1').update(genesis).digest().subarray(0, 48);
+  const publicKey = await shrincsKeyOrSignature('collateral', seed);
   const bootstrapOwnerRoot = '03'.repeat(32);
   const bytes = Buffer.concat([
-    Buffer.from('5350514b010104', 'hex'),
-    key.publicKey,
-    key.secretKey,
+    Buffer.from('5350514b020204', 'hex'),
+    publicKey, master, genesis,
     Buffer.from(bootstrapOwnerRoot, 'hex'),
   ]);
   const checksum = createHash('sha256')
@@ -386,7 +388,7 @@ test('verified Core bound key backup retains the bootstrap root and produces the
     .digest()
     .subarray(0, 4);
   const backup =
-    'syspqkey1:' + Buffer.concat([bytes, checksum]).toString('hex');
+    'syspqkey2:' + Buffer.concat([bytes, checksum]).toString('hex');
   const desc = await boundCollateralDescriptorFromBackup(
     backup,
     GENESIS,
@@ -403,18 +405,13 @@ test('verified Core bound key backup retains the bootstrap root and produces the
   );
   assert.deepEqual(
     witness.map((i) => i.length / 2),
-    [7856, 32, 101, 33]
+    [5777, 48, 101, 33]
   );
-  assert.equal(
-    await verifyP2MRLeafSignature(
-      194,
-      key.publicKey,
-      Buffer.from(digest, 'hex'),
-      Buffer.from(witness[0], 'hex'),
-      Buffer.from('SYS_P2MR_SLH128S_SPEND_V1')
-    ),
-    true
-  );
+  const args = [publicKey, Buffer.from(digest, 'hex'), Buffer.from(witness[0], 'hex')];
+  assert.equal(await verifyShrincs('collateral', ...args), true);
+  assert.equal(await verifyShrincs('voting', ...args), false);
+  assert.equal(await verifyShrincs('owner', ...args), false);
+  await assert.rejects(boundCollateralDescriptorFromBackup(backup, '44'.repeat(32), 'tsys'));
   await assert.rejects(
     signBoundCollateralSpendDigest(
       backup,
@@ -427,7 +424,7 @@ test('verified Core bound key backup retains the bootstrap root and produces the
   );
   await assert.rejects(
     boundCollateralDescriptorFromBackup(
-      backup.replace('5350514b010104', '5350514b010108'),
+      backup.replace('5350514b020204', '5350514b020208'),
       GENESIS,
       'tsys'
     ),
@@ -435,7 +432,7 @@ test('verified Core bound key backup retains the bootstrap root and produces the
   );
 });
 
-test('the mined Core registration has the same whole-transaction digest and verifies', async () => {
+test('the mined Core registration opens a valid compact owner proof without enabling regtest wallet signing', async () => {
   const {readFileSync}=await import('node:fs');
   const fixture=JSON.parse(readFileSync(new URL('./fixtures/bound-registration-core.json',import.meta.url)));
   const chain={genesisHash:fixture.genesisHash,era:'pq-v4'};
@@ -443,8 +440,10 @@ test('the mined Core registration has the same whole-transaction digest and veri
   const context={chain,network:{bech32Hrp:'bcrt',pubKeyHash:111,scriptHash:196},previousTransactions:fixture.previousTransactions,
     allowOwnerPreparation:true,maxFeeSatoshis:'166020', registration:{collateralVout:fixture.collateralVout,collateralTransactionHex:fixture.collateralParentHex,
       requiredCollateralSatoshis:fixture.requiredCollateralSatoshis}};
-  const review=reviewSentryManagementOperation(request,context);
-  assert.equal(reverse(review.authorizations[0].digest),fixture.authorizationHash);
-  assert.equal(review.fields.service, '::');
-  assert.equal(await verifySentryManagementOperation(request,context),true);
+  const { payload } = managementPayload(request.transactionHex, 'register');
+  assert.equal(payload.ownerLeafVersion, 0xc6);
+  assert.equal(payload.primarySignature.length, 548);
+  assert.equal(await verifyShrincs('owner', payload.boundCollateral.opening, Buffer.from(reverse(fixture.authorizationHash), 'hex'), payload.primarySignature), true);
+  assert.throws(() => reviewSentryManagementOperation(request, context));
+  assert.equal(await verifySentryManagementOperation(request, context), false);
 });

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { signWithOwner, shrincsOwnerReleaseProfile } from './owner-crypto.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
@@ -98,6 +99,7 @@ async function fixture() {
   const context = {
     chain,
     network,
+    shrincsOwnerReleaseProfile,
     node,
     previousTransactions: [funding],
     registeredCollateralTransactionHex: collateral,
@@ -390,21 +392,22 @@ test(
     ).pq;
     const owner = await importSentryAuthorityKey(
       'owner',
-      'slh-dsa-shake-128s',
-      vector.secretKey
+      'shrincs-sha256',
+      vector.seed, undefined, GENESIS
     );
+    const op = await importSentryAuthorityKey('operator', 'shrincs-sha256', vector.seed, undefined, GENESIS);
     const chain = { ...f.chain, era: 'pq-v4' };
     const pqRecord = {
-      version: 1,
+      version: 2,
       profile: 1,
       keyVersion: 1,
-      publicKey: owner.publicKey,
+      publicKey: op.publicKey,
       childKeyCommitmentHex: vector.childKeyCommitmentHex,
       activatedHeight: 1440,
     };
     const node = {
       ...f.node,
-      operatorPublicKey: owner.publicKey,
+      operatorPublicKey: op.publicKey,
       globalKeyVersion: 1,
       pqRecord,
       pqOwnerRecord: {
@@ -414,7 +417,7 @@ test(
       },
       pqVotingCommitment: '67'.repeat(32),
     };
-    const context = { ...f.context, chain, node };
+    const context = { ...f.context, chain, node, shrincsOwnerReleaseProfile };
     const req = buildSentryRegistrarUpdate({
       chain,
       node,
@@ -429,7 +432,7 @@ test(
       review.authorizations.map((a) => a.id),
       ['owner']
     );
-    const last = await signSentryManagementOperation(req, context, owner);
+    const last = await signWithOwner(req, context, owner);
     assert.throws(
       () =>
         reviewSentryManagementOperation(req, {
@@ -474,7 +477,6 @@ test(
       outputs,
       reason: 1,
     });
-    const op = { ...owner, role: 'operator' };
     const revoked = await signSentryManagementOperation(revoke, context, op);
     assert.equal(revoked.complete, true);
     const p = managementPayload(revoked.transactionHex).payload;
@@ -500,10 +502,10 @@ test('key roles and algorithm imports are not interchangeable', async () => {
   await assert.rejects(
     importSentryAuthorityKey(
       'collateral',
-      'slh-dsa-shake-128s',
+      'shrincs-sha256',
       '00'.repeat(63)
     ),
-    /64 bytes/
+    /48 bytes|role/
   );
   await assert.rejects(
     importSentryAuthorityKey('operator', 'secp256k1', privateKey(1)),
@@ -524,12 +526,12 @@ test(
     ).pq;
     const operator = await importSentryAuthorityKey(
       'operator',
-      'slh-dsa-shake-128s',
-      vector.secretKey
+      'shrincs-sha256',
+      vector.seed, undefined, GENESIS
     );
     const chain = f.chain;
     const candidate = {
-      version: 1,
+      version: 2,
       profile: 1,
       keyVersion: 1,
       publicKey: operator.publicKey,
@@ -610,7 +612,7 @@ test(
     const nextCandidate = {
       ...candidate,
       keyVersion: 2,
-      publicKey: '89'.repeat(32),
+      publicKey: '89'.repeat(48),
     };
     const active = { ...chain, era: 'pq-v4' };
     for (const mode of ['initial', 'rotate']) {
@@ -798,13 +800,13 @@ test('funded P2MR registration requires the wallet-selected collateral script an
   const f = await fixture();
   const chain = { ...f.chain, era: 'pq-v4' };
   const target =
-    '5220' + sentryP2MRRoot(chain.genesisHash, 'collateral', 'a1'.repeat(32));
+    '5220' + sentryP2MRRoot(chain.genesisHash, 'collateral', 'a1'.repeat(48));
   const options = {
     chain,
     inputs,
     fundingCollateralKeyCommitment: sentryColdKeyCommitment(
       chain.genesisHash,
-      'a1'.repeat(32)
+      'a1'.repeat(48)
     ),
     outputs: [{ valueSatoshis: '998000', scriptHex: target }],
     collateralOutpoint: { txid: '00'.repeat(32), vout: 0 },

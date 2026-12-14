@@ -336,17 +336,9 @@ test('matches native Core GetSignatureHash, GetHash and deterministic compact si
 });
 
 test('PQ funding binds the registered voting leaf, anchor, key generation and proposal', async () => {
-  const { slh_dsa_shake_128s } = await import('@noble/post-quantum/slh-dsa.js');
-  const pair = slh_dsa_shake_128s.keygen(new Uint8Array(48).fill(0x53));
-  const signer = {
-    role: 'voting',
-    scheme: 'slh-dsa-shake-128s',
-    publicKey: Buffer.from(pair.publicKey).toString('hex'),
-    secretKey: Buffer.from(pair.secretKey).toString('hex'),
-  };
-  pair.secretKey.fill(0);
+  const signer = await importSentryAuthorityKey('voting', 'shrincs-sha256', '53'.repeat(48));
   const r = copy(request);
-  r.chain.era = 'pq-v4';
+  r.chain = {era: 'pq-v4', genesisHash: '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222'};
   const c = copy(context);
   c.chain = r.chain;
   c.signingBlock = { hash: '12345678'.repeat(8), height: 1805 };
@@ -392,7 +384,7 @@ test('PQ funding binds the registered voting leaf, anchor, key generation and pr
   // Syscoin Core native output from generate-pq-funding-vector.cpp.
   assert.equal(
     result.signatureHash,
-    '59614e2c043885d0a32fbe9ea4bb8c620ac4c04f9af3df9889efc43c72ee62f9'
+    '426af69a7872b277323deae91a18ee2035ce3faa1d92bce0bc07eb4e0e749c36'
   );
   assert.equal(
     result.voteHash,
@@ -400,17 +392,17 @@ test('PQ funding binds the registered voting leaf, anchor, key generation and pr
   );
   assert.equal(
     createHash('sha256').update(envelope).digest('hex'),
-    '7d589e9cd897193054d2bf199ef3f067dd5dda7528e7bd2541142bd4e274ac10'
+    'a5b57d6fcdbf55f5ca0c2ff51745aea9e45ee9698bdbfe7381ef560eef18bca3'
   );
-  assert.equal(envelope.length, 7963);
-  assert.equal(envelope[0], 1);
+  assert.equal(envelope.length, 5900);
+  assert.equal(envelope[0], 2);
   assert.equal(envelope[1], 1);
   assert.equal(envelope.readInt32LE(2), 1805);
   assert.equal(envelope.readUInt32LE(70), 4);
-  assert.equal(envelope[74], 0xc2);
-  assert.equal(envelope.subarray(75, 107).toString('hex'), signer.publicKey);
+  assert.equal(envelope[74], 0xc4);
+  assert.equal(envelope.subarray(75, 123).toString('hex'), signer.publicKey);
   assert.equal(await verifySentryGovernanceVote(r, c, result), true);
-  for (const offset of [0, 1, 2, 6, 38, 70, 74, 75, 107]) {
+  for (const offset of [0, 1, 2, 6, 38, 70, 74, 75, 123]) {
     const changed = Buffer.from(envelope);
     changed[offset] ^= 1;
     assert.equal(
@@ -422,8 +414,8 @@ test('PQ funding binds the registered voting leaf, anchor, key generation and pr
     );
   }
   const retiredFormat = Buffer.from(envelope);
-  retiredFormat[0] = 2;
-  retiredFormat[1] = 0;
+  retiredFormat[0] = 1;
+  retiredFormat[1] = 1;
   assert.equal(
     await verifySentryGovernanceVote(r, c, {
       ...result,

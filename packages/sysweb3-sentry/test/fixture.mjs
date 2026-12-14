@@ -12,7 +12,7 @@ export const PQ_OWNER = {
   activatedHeight: 100,
 };
 export const BLS_SK = '00'.repeat(31) + '01';
-export const GENESIS = '12'.repeat(32);
+export const GENESIS = '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222';
 export const PRO_TX = '23'.repeat(32);
 export const PAYOUT = '0014' + '34'.repeat(20);
 export const OLD_NEVM = '0x' + '45'.repeat(20);

@@ -53,7 +53,7 @@ const fixture = JSON.parse(
 ).pq;
 const candidate = {
   profile: 1,
-  version: 1,
+  version: 2,
   keyVersion: 1,
   publicKey: fixture.publicKey,
   childKeyCommitmentHex: fixture.childKeyCommitmentHex,
@@ -182,29 +182,25 @@ test('incumbent widths, successor selection and operator authorization round-tri
             candidate: { ...candidate, keyVersion: 2 },
           }),
       ]) {
+        if (incumbent !== 0xc6 || successor !== 0xc6) {
+          assert.throws(builder);
+          continue;
+        }
         const result = builder();
-        assert.equal(inspectSentryOwnerDraft(result).requiresShrincsOwner, incumbent === 0xc6 || successor === 0xc6);
-        const decoded = managementPayload(
-          result.transactionHex,
-          undefined,
-          true
-        );
+        assert.equal(inspectSentryOwnerDraft(result).requiresShrincsOwner, true);
+        const decoded = managementPayload(result.transactionHex, undefined, true);
         const p = decoded.payload;
         assert.equal(p.nextOwnerLeafVersion, successor);
-        assert.equal(p.pqOwnerOpening.length, incumbent === 0xc6 ? 48 : 32);
+        assert.equal(p.pqOwnerOpening.length, 48);
         const global = p.kind !== 'updateRegistrar';
         if (global) {
-          assert.equal(
-            p.version,
-            incumbent === 0xc6 || successor === 0xc6 ? 2 : 1
-          );
-          assert.equal(p.primarySignature.length, 7856);
+          assert.equal(p.version, 3);
+          assert.equal(p.primarySignature.length, 5777);
+          if (p.kind === 'rotateOperator') assert.equal(p.candidateProof.length, 5777);
         }
         const field = global ? 'ownerProof' : 'primarySignature';
-        assert.equal(p[field].length, incumbent === 0xc6 ? 0 : 7856);
-        const signature = new Uint8Array(incumbent === 0xc6 ? 548 : 7856).fill(
-          1
-        );
+        assert.equal(p[field].length, 0);
+        const signature = new Uint8Array(548).fill(1);
         signature[0] = 254;
         const signed = {
           ...p,
@@ -222,10 +218,10 @@ test('incumbent widths, successor selection and operator authorization round-tri
 });
 
 
-test('binding a SHA-256 owner successor requires the wallet to select its suite', () => {
+test('binding a SHA-256 owner successor only permits the canonical suite', () => {
   const owner = JSON.parse(readFileSync(new URL('./fixtures/shrincs-owner.json', import.meta.url)));
   const ownerRoot = sentryP2MRRoot(genesisHash, 'owner', owner.opening, 0xc6);
-  const cold = sentryColdKeyCommitment(genesisHash, 'a8'.repeat(32));
+  const cold = sentryColdKeyCommitment(genesisHash, 'a8'.repeat(48));
   const collateral = previousTransaction('5220' + boundCollateralP2MRRoot(genesisHash, cold, ownerRoot));
   const funds = previousTransaction();
   const draft = buildSentryRegistration({
@@ -252,7 +248,7 @@ test('binding a SHA-256 owner successor requires the wallet to select its suite'
     pqOwnerCommitment: 'a9'.repeat(32),
     pqOwnerDerivationNonce: '12'.repeat(32),
   };
-  assert.throws(() => bindSentryOwnerDraft(draft, ctx, opening), { code: 'OWNER_INTENT' });
+  assert.deepEqual(bindSentryOwnerDraft(draft, ctx, opening), bindSentryOwnerDraft(draft, ctx, { ...opening, nextOwnerLeafVersion: 0xc6 }));
   assert.throws(() => bindSentryOwnerDraft(draft, ctx, { ...opening, nextOwnerLeafVersion: 0xc2 }), { code: 'OWNER_INTENT' });
   assert.ok(bindSentryOwnerDraft(draft, ctx, { ...opening, nextOwnerLeafVersion: 0xc6 }));
 });
@@ -274,7 +270,7 @@ for (const [id, chain, hrp, genesis] of publicNetworks) {
     assert.equal(readShrincsOwnerReleaseProfile(id === 57 ? 5700 : 57, status), undefined);
     const owner = JSON.parse(readFileSync(new URL('./fixtures/shrincs-owner.json', import.meta.url)));
     const root = sentryP2MRRoot(genesis, 'owner', owner.opening, 0xc6);
-    const cold = sentryColdKeyCommitment(genesis, 'a8'.repeat(32));
+    const cold = sentryColdKeyCommitment(genesis, 'a8'.repeat(48));
     const funds = previousTransaction();
     const collateral = previousTransaction('5220' + boundCollateralP2MRRoot(genesis, cold, root));
     const input = { ...registration, chain: { genesisHash: genesis, era: 'pq-v4' },

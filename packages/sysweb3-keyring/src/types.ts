@@ -281,6 +281,14 @@ export type SyscoinOwnedReadOptions = Readonly<{
   ) => Promise<T>;
   discoverCompactOutputs?: import('./payment-p2mr').DiscoverCompactOutputs;
   getPaymentSuccessorOrigin?: import('./payment-p2mr').GetPaymentSuccessorOrigin;
+  /** Trusted review supplied by the host, never serialized in the PSBT. */
+  reviewedSysxBurn?: Readonly<{
+    chainId: number;
+    unsignedHash: string;
+    recipient: string;
+    amount: string;
+    feeSatoshis: string;
+  }>;
   authorizeP2MRWatchPage?: (descriptor: string) => void;
   getP2MRIssuedState?: () => Promise<{ receive: number; change: number }>;
   allocateUtxoAddress?: import('./utils/utxo-address-discovery').AllocateUtxoAddress;
@@ -499,7 +507,7 @@ export interface IKeyringManager {
   deriveP2MRPaymentWindow: (
     range: import('./payment-window').PaymentWindowRequest & {
       accountIndex?: number;
-      suite?: 'regtest-shrincs' | 'slh';
+      suite?: 'regtest-shrincs' | 'core-shrincs';
       paymentKeyDerivation?: import('./payment-slip27').PaymentKeyDerivation;
     }
   ) => Promise<import('./payment-window').PaymentWindow>;

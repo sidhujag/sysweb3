@@ -38,7 +38,7 @@ import { serializeWitness } from './utils/witness';
 
 import type { INetwork } from '@sidhujag/sysweb3-network';
 
-/** Bind a network-independent Core payment backup to exactly one selected chain. */
+/** Bind a Core payment backup to exactly one selected chain. */
 export function paymentP2MRNetwork(network: INetwork): {
   genesisHash: string;
   hrp: string;
@@ -70,7 +70,7 @@ export async function previewP2MRPaymentBackup(
   network: INetwork
 ): Promise<{ address: string; paymentCommitment: string; publicKey: string }> {
   const { genesisHash, hrp } = paymentP2MRNetwork(network);
-  const { publicKey } = await decodeP2MRPaymentBackup(encoded);
+  const { publicKey } = await decodeP2MRPaymentBackup(encoded, genesisHash);
   return {
     address: paymentAddressForPublicKey(genesisHash, hrp, publicKey),
     paymentCommitment: paymentP2MRKeyCommitment(genesisHash, publicKey),
@@ -93,11 +93,12 @@ export async function signP2MRPaymentPsbt(
   network: INetwork,
   accountAddress: string,
   signLocally?: SignP2MRPayment,
-  assertCurrent: () => void = () => undefined
+  assertCurrent: () => void = () => undefined,
+  burn?: ReviewedSysxBurn
 ): Promise<Psbt> {
   const { genesisHash, hrp } = paymentP2MRNetwork(network);
   assertCurrent();
-  const publicKey = paymentP2MRBackupPublicKey(encodedBackup);
+  const publicKey = paymentP2MRBackupPublicKey(encodedBackup, genesisHash);
   const derivedAddress = paymentAddressForPublicKey(
     genesisHash,
     hrp,
@@ -115,6 +116,8 @@ export async function signP2MRPaymentPsbt(
   if (unsigned.ins.length !== psbt.data.inputs.length || !unsigned.ins.length)
     throw new Error('Invalid P2MR payment PSBT');
 
+  if (unsigned.version === 141 || burn)
+    assertReviewedBurn(unsigned, network, burn);
   if (unsigned.version === 80) {
     const reusedCold = Buffer.from(
       '5220' + sentryP2MRRoot(genesisHash, 'collateral', publicKey),
@@ -154,7 +157,9 @@ export async function signP2MRPaymentPsbt(
       if (opening.address !== derivedAddress || opening.leafHash !== leafHash)
         throw new Error('P2MR signer returned an unexpected payment key');
       return opening.witness;
-    }
+    },
+    true,
+    burn
   );
 }
 
@@ -453,7 +458,8 @@ async function signRegisteredShrincsPsbt(
   successor?: Readonly<{
     outpoint: { txid: string; vout: number };
     signing?: PaymentSuccessorSigning;
-  }>
+  }>,
+  burn?: ReviewedSysxBurn
 ) {
   const snapshot = Buffer.from(psbt.toBuffer());
   const guard = () => {
@@ -475,12 +481,12 @@ async function signRegisteredShrincsPsbt(
     Buffer.from(psbt.data.globalMap.unsignedTx.toBuffer())
   );
   if (
-    unsigned.version !== 2 ||
+    unsigned.version !== (burn ? 141 : 2) ||
     !unsigned.ins.length ||
     unsigned.ins.length !== psbt.data.inputs.length
   )
     throw new Error(
-      'SHRINCS wallet payments require an ordinary version-2 transaction'
+      'SHRINCS wallet payments require an ordinary version-2 transaction or a reviewed SYSX burn'
     );
   const account =
     accountId === undefined
@@ -564,8 +570,73 @@ async function signRegisteredShrincsPsbt(
         throw new Error('Invalid SHRINCS payment signature');
       return [signature, publicKey, opening.leafScript, opening.controlBlock];
     },
-    true
+    true,
+    burn
   );
+}
+
+type ReviewedSysxBurn = NonNullable<
+  import('./types').SyscoinOwnedReadOptions['reviewedSysxBurn']
+>;
+
+function assertReviewedBurn(
+  tx: Transaction,
+  network: INetwork,
+  burn?: ReviewedSysxBurn
+) {
+  if (
+    !burn ||
+    network.chainId !== burn.chainId ||
+    tx.version !== 141 ||
+    Buffer.from(tx.getHash(false)).toString('hex') !== burn.unsignedHash
+  )
+    throw new Error('SYSX burn does not match review');
+}
+
+// The host checks canonical burn encoding and authorizes the exact unsigned bytes.
+// Independently account for both assets using authenticated parents, never PSBT hints.
+function verifyWalletBurn(
+  tx: Transaction,
+  script: Buffer,
+  fee: bigint,
+  sysx: bigint,
+  review: ReviewedSysxBurn
+) {
+  const index = tx.outs.findIndex((out) => out.script[0] === 0x6a);
+  const data = tx.outs[index];
+  const allocations = syscoinUtils.getAllocationsFromTx(tx);
+  const allocation = allocations[0];
+  if (
+    !data ||
+    syscoinUtils.bitcoinjs.script.decompile(data.script)?.length !== 2 ||
+    data.value !== 0n ||
+    tx.outs.some((out, i) => i !== index && !script.equals(out.script)) ||
+    allocations.length !== 1 ||
+    allocation?.assetGuid !== '123456' ||
+    !allocation.values.length ||
+    !/^0x[0-9a-f]{40}$/.test(review.recipient) ||
+    /^0x0{40}$/.test(review.recipient) ||
+    Buffer.from(data.script.slice(-21)).toString('hex') !==
+      '14' + review.recipient.slice(2) ||
+    fee < 0n ||
+    fee.toString() !== review.feeSatoshis
+  )
+    throw new Error('SYSX burn outputs or fee do not match review');
+  const seen = new Set<number>();
+  for (const output of allocation.values) {
+    const n = Number(output.n);
+    const amount = BigInt(output.value.toString());
+    if (
+      !tx.outs[n] ||
+      seen.has(n) ||
+      amount <= 0n ||
+      (n === index && amount.toString() !== review.amount)
+    )
+      throw new Error('Invalid SYSX burn allocation');
+    seen.add(n);
+    sysx -= amount;
+  }
+  if (!seen.has(index) || sysx !== 0n) throw new Error('Unbalanced SYSX burn');
 }
 
 async function finalizePaymentInputs(
@@ -575,8 +646,10 @@ async function finalizePaymentInputs(
   leafHashHex: string,
   assertCurrent: () => void,
   signDigest: (digest: string, inputIndex: number) => Promise<string[]>,
-  nativeOnly = false
+  checkAssets = false,
+  burn?: ReviewedSysxBurn
 ): Promise<Psbt> {
+  let sysx = 0n;
   const prevouts = psbt.data.inputs.map((input, index) => {
     if (!input.nonWitnessUtxo)
       throw new Error(
@@ -587,26 +660,30 @@ async function finalizePaymentInputs(
     if (!Buffer.from(previous.getHash()).equals(Buffer.from(outpoint.hash)))
       throw new Error(`P2MR input ${index} previous transaction mismatch`);
     if (
-      nativeOnly &&
+      checkAssets &&
       (previous.version === 128 ||
         previous.version === 0x7400 ||
         (previous.version >= 138 && previous.version <= 142))
     ) {
       // The indexer may omit an allocation. Only the authenticated parent commits to it.
       const allocations = syscoinUtils.getAllocationsFromTx(previous);
-      if (
-        !allocations.length ||
-        allocations.some(
-          (allocation) =>
-            !Array.isArray(allocation.values) ||
-            allocation.values.some(
-              (output) => Number(output.n) === outpoint.index
-            )
-        )
-      )
-        throw new Error(
-          'Ordinary SHRINCS payments cannot spend asset allocations'
-        );
+      if (!allocations.length)
+        throw new Error('Missing parent asset allocations');
+      for (const allocation of allocations) {
+        if (!Array.isArray(allocation.values))
+          throw new Error('Invalid parent asset allocations');
+        for (const output of allocation.values) {
+          if (Number(output.n) !== outpoint.index) continue;
+          if (!burn || allocation.assetGuid !== '123456')
+            throw new Error(
+              'Ordinary SHRINCS payments cannot spend asset allocations'
+            );
+          const amount = BigInt(output.value.toString());
+          sysx += amount;
+          if (amount <= 0n || sysx > 999999999999999999n)
+            throw new Error('Invalid SYSX input');
+        }
+      }
     }
     const output = previous.outs[outpoint.index];
     if (!output)
@@ -625,6 +702,21 @@ async function finalizePaymentInputs(
   });
   const scripts = prevouts.map((output) => output.script);
   const amounts = prevouts.map((output) => output.value);
+  if (burn) {
+    if (
+      scripts.some(
+        (script, i) =>
+          !approvedScript.equals(script) ||
+          psbt.data.inputs[i]?.finalScriptWitness ||
+          psbt.data.inputs[i]?.finalScriptSig
+      )
+    )
+      throw new Error('SYSX burn requires wallet funding');
+    const fee =
+      amounts.reduce((n, v) => n + v, 0n) -
+      unsigned.outs.reduce((n, out) => n + out.value, 0n);
+    verifyWalletBurn(unsigned, approvedScript, fee, sysx, burn);
+  }
   const leafHash = Buffer.from(leafHashHex, 'hex');
   const approvedPsbt = psbt.toBuffer();
   const witnesses = new Map<number, Buffer>();
@@ -854,14 +946,14 @@ function paymentChild(
     : source.childBackup(branch, index);
 }
 
-/** Only the returned script roots and their indices may leave the wallet. */
+/** Only cache the mint commitment for the selected receive address, never the key. */
 export async function derivePaymentWindow(
   backup: PaymentSource,
   network: INetwork,
   range: PaymentWindowRequest,
   ports: RegtestShrincsPorts,
   guard: () => void
-): Promise<PaymentWindow> {
+): Promise<PaymentWindow & { paymentCommitment?: string }> {
   validatePaymentRange(range.receiveStart, range.count);
   validatePaymentRange(range.changeStart, range.count);
   const shrincs =
@@ -872,6 +964,7 @@ export async function derivePaymentWindow(
       : await requireShrincsPaymentWindowNetwork(network, backup, ports, guard)
     : undefined;
   const { genesisHash, hrp } = registration ?? paymentP2MRNetwork(network);
+  let paymentCommitment: string | undefined;
   const branches: string[] = [];
   for (const branch of [0, 1] as const) {
     const roots: string[] = [];
@@ -884,17 +977,31 @@ export async function derivePaymentWindow(
         branch,
         start + offset
       );
-      const root = registration
-        ? (
-            await describeShrincsPayment(child, registration, ports, guard)
-          ).opening.scriptPubKey.slice(4)
-        : paymentP2MRRoot(genesisHash, paymentP2MRBackupPublicKey(child));
+      const descriptor = registration
+        ? await describeShrincsPayment(child, registration, ports, guard)
+        : undefined;
+      const root =
+        descriptor?.opening.scriptPubKey.slice(4) ??
+        paymentP2MRRoot(
+          genesisHash,
+          paymentP2MRBackupPublicKey(child, genesisHash)
+        );
+      if (
+        registration?.releaseStatus &&
+        descriptor &&
+        branch === 0 &&
+        start + offset === 0
+      )
+        paymentCommitment = paymentP2MRKeyCommitment(
+          genesisHash,
+          descriptor.publicKey
+        );
       guard();
       roots.push(root);
     }
     branches.push(roots.join(''));
   }
-  return parsePaymentWindow(
+  const page = parsePaymentWindow(
     [
       'p2mrw1',
       genesisHash,
@@ -905,6 +1012,7 @@ export async function derivePaymentWindow(
     genesisHash,
     hrp
   );
+  return paymentCommitment ? { ...page, paymentCommitment } : page;
 }
 
 export async function signPaymentWindowPsbt(
@@ -914,11 +1022,12 @@ export async function signPaymentWindowPsbt(
   network: INetwork,
   ports: RegtestShrincsPorts,
   guard: () => void,
-  signSlh?: SignP2MRPayment,
+  signPayment?: SignP2MRPayment,
   freshParentAccountId?: number,
   watchPages: readonly string[] = [],
   successorSigning?: PaymentSuccessorSigning,
-  getSuccessorOrigin?: GetPaymentSuccessorOrigin
+  getSuccessorOrigin?: GetPaymentSuccessorOrigin,
+  burn?: ReviewedSysxBurn
 ) {
   const shrincs =
     typeof backup !== 'string' || backup.startsWith('sysshrincsdev1:');
@@ -948,6 +1057,11 @@ export async function signPaymentWindowPsbt(
   const tx = Transaction.fromBuffer(
     Buffer.from(working.data.globalMap.unsignedTx.toBuffer())
   );
+  if (burn) {
+    if (!registration?.releaseStatus || typeof backup === 'string')
+      throw new Error('SYSX burn does not match review');
+    assertReviewedBurn(tx, network, burn);
+  }
   const extra: [0 | 1, { index: number; root: string; address: string }][] = [];
   const possibleSuccessors: [Transaction, SuccessorOutpoint, boolean][] = [];
   const known = new Set(
@@ -1029,7 +1143,9 @@ export async function signPaymentWindowPsbt(
             branch === 0 &&
             child.index === 0
             ? freshParentAccountId
-            : undefined
+            : undefined,
+          undefined,
+          burn
         );
       else
         await signP2MRPaymentPsbt(
@@ -1037,7 +1153,7 @@ export async function signPaymentWindowPsbt(
           secret,
           network,
           child.address,
-          signSlh,
+          signPayment,
           current
         );
       signed = true;
@@ -1076,7 +1192,8 @@ export async function signPaymentWindowPsbt(
         ports,
         current,
         undefined,
-        original ? { outpoint, signing: successorSigning } : undefined
+        original ? { outpoint, signing: successorSigning } : undefined,
+        burn
       );
       signed = true;
       return true;
