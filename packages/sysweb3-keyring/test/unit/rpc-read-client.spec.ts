@@ -1613,6 +1613,77 @@ it('uses a verified scalar RPC error to confirm generic batch refusal', async ()
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
+it.each([
+  { late: 'batch limit 6', first: 'batch limit 3', limit: 3 },
+  { late: 'batch limit 3', first: 'batch limit 6', limit: 6 },
+  { late: 'Batch limit exceeded', first: 'batch limit 3', limit: 3 },
+  { late: 'batch limit 3', first: 'Batch limit exceeded', limit: 9 },
+])(
+  'keeps the tighter shared limit when "$late" arrives after "$first"',
+  async ({ late, first, limit }) => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(100000);
+    const capabilities = new RpcReadCapabilities(URL);
+    const started = deferred<void>();
+    const held = deferred<Response>();
+    const widths: number[] = [];
+    const refusal = (message: string) =>
+      response({ jsonrpc: '2.0', id: null, error: { code: -32600, message } });
+    const client = () =>
+      new JsonRpcReadClient(URL, {
+        capabilities,
+        fetch: async (_url, init) => {
+          const rows = JSON.parse(String(init.body));
+          widths.push(rows.length);
+          if (widths.length === 1) {
+            started.resolve();
+            return held.promise;
+          }
+          if (widths.length === 2) return refusal(first);
+          return response(
+            rows.map((row) => reply(row, row.params[0])).reverse()
+          );
+        },
+      });
+    const older = client();
+    const newer = client();
+    const inputs = Array.from({ length: 18 }, (_, i) =>
+      input('eth_call', String(i))
+    );
+    const expected = inputs.map(({ params }) => ({
+      status: 'fulfilled',
+      value: params[0],
+    }));
+    try {
+      const pending = older.readMany(inputs);
+      await started.promise;
+      const early = await newer.readMany(inputs);
+      const learned = capabilities.getBatchLimit(40);
+      held.resolve(refusal(late));
+      expect(await pending).toEqual(expected);
+      expect(early).toEqual(expected);
+      expect(learned).toBe(limit);
+      expect(capabilities.getBatchLimit(40)).toBe(3);
+      expect(widths).toEqual([
+        18,
+        18,
+        ...Array(18 / limit).fill(limit),
+        ...Array(6).fill(3),
+      ]);
+
+      const before = widths.length;
+      clock.mockReturnValue(129999);
+      await newer.readMany(inputs.slice(0, 6));
+      clock.mockReturnValue(130000);
+      await newer.readMany(inputs.slice(0, 6));
+      expect(widths.slice(before)).toEqual([3, 3, 6]);
+    } finally {
+      older.destroy();
+      newer.destroy();
+      clock.mockRestore();
+    }
+  }
+);
+
 it.each(['batch limit 3', 'Maximum batch size is 3'])(
   'uses an explicit smaller batch limit without another oversized probe: %s',
   async (message) => {
