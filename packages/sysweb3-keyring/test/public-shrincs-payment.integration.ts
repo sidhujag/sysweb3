@@ -111,6 +111,39 @@ test.each([
       signFreshRegtestShrincsPayment: requestCompact,
     };
     try {
+      const range = { receiveStart: 0, changeStart: 13, count: 5 };
+      const individualPage = await derivePaymentWindow(
+        source,
+        network,
+        range,
+        ports,
+        current
+      );
+      const grouped = jest.fn(async (seeds: string) => {
+        const keys: string[] = [];
+        for (const key of seeds.match(/.{96}/g)!) keys.push(await begin(key));
+        return keys.join('');
+      });
+      const groupPorts = { ...ports, deriveFourShrincsPaymentKeys: grouped };
+      expect(
+        await derivePaymentWindow(source, network, range, groupPorts, current)
+      ).toEqual(individualPage);
+      expect(grouped).toHaveBeenCalledTimes(2);
+      grouped.mockResolvedValueOnce('00'.repeat(48));
+      await expect(
+        derivePaymentWindow(source, network, range, groupPorts, current)
+      ).rejects.toThrow(/key group/);
+      let active = true;
+      grouped.mockImplementationOnce(async () => {
+        active = false;
+        return '00'.repeat(192);
+      });
+      await expect(
+        derivePaymentWindow(source, network, range, groupPorts, () => {
+          if (!active) throw Error('stale window');
+        })
+      ).rejects.toThrow('stale window');
+      expect(grouped).toHaveBeenCalledTimes(4);
       const page = await derivePaymentWindow(
         source,
         network,

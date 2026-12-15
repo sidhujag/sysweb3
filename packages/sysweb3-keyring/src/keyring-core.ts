@@ -481,6 +481,7 @@ export class KeyringCore<
         dependencies.readPublicShrincsPaymentStatus,
       deriveRegtestShrincsPaymentPublicKey:
         dependencies.deriveRegtestShrincsPaymentPublicKey,
+      deriveFourShrincsPaymentKeys: dependencies.deriveFourShrincsPaymentKeys,
       signRegtestShrincsPayment: dependencies.signRegtestShrincsPayment,
       signFreshRegtestShrincsPayment:
         dependencies.signFreshRegtestShrincsPayment,

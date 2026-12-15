@@ -553,10 +553,10 @@
   resolved "https://registry.yarnpkg.com/@scure/base/-/base-1.2.6.tgz#ca917184b8231394dd8847509c67a0be522e59f6"
   integrity sha512-g/nm5FgUa//MCj1gV09zTJTaM6KBAHqLN907YVQqf7zC49+DcO4B1so4ZX07Ef10Twr6nuqYEH9GEggFXA4Fmg==
 
-"@sidhujag/sysweb3-network@2.0.2":
-  version "2.0.2"
-  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-network/-/sysweb3-network-2.0.2.tgz#55fe64067652f8d1fdf7b061550197c3ee118b00"
-  integrity sha512-ZGEDlxozpW2nVsk7zNJDbbuPQS9ZLERIgK9X7G4JO9Pk0lC7Z3q+ip/18Dh6GfeP3+cw7Q9bH6KfSnGh6FO1/A==
+"@sidhujag/sysweb3-network@2.0.3":
+  version "2.0.3"
+  resolved "https://registry.npmjs.org/@sidhujag/sysweb3-network/-/sysweb3-network-2.0.3.tgz#7e1f46ebada54db0b1e739ce842e65fd0ca56432"
+  integrity sha512-z9zhsQJ5Vd+m9yzLHTbqqD6W8lBlJSrieOGSitg4/wdYrXgDw3sgEJvzDOp5Cp1vgF5gyc2ZIggyx8CTxY2wDw==
   dependencies:
     eth-chains "^1.0.0"
     ethers "^6.17.0"

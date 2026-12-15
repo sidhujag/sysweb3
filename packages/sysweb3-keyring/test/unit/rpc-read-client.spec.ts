@@ -1613,8 +1613,44 @@ it('uses a verified scalar RPC error to confirm generic batch refusal', async ()
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
+it.each(['batch limit 3', 'Maximum batch size is 3'])(
+  'uses an explicit smaller batch limit without another oversized probe: %s',
+  async (message) => {
+    const widths: number[] = [];
+    const client = new JsonRpcReadClient(URL, {
+      fetch: async (_url, init) => {
+        const request = JSON.parse(String(init.body));
+        const rows = Array.isArray(request) ? request : [request];
+        widths.push(rows.length);
+        return response(
+          rows.length > 3
+            ? { jsonrpc: '2.0', id: null, error: { code: -32600, message } }
+            : Array.isArray(request)
+            ? rows.map((row) => reply(row, row.params[0])).reverse()
+            : reply(request, request.params[0])
+        );
+      },
+    });
+    const inputs = Array.from({ length: 18 }, (_, i) =>
+      input('eth_call', String(i))
+    );
+    try {
+      expect(await client.readMany(inputs)).toEqual(
+        inputs.map(({ params }) => ({ status: 'fulfilled', value: params[0] }))
+      );
+      expect(widths).toEqual([18, 3, 3, 3, 3, 3, 3]);
+      expect(client.capabilities.getBatchLimit(40)).toBe(3);
+    } finally {
+      client.destroy();
+    }
+  }
+);
+
 it.each([
   'Batch limit exceeded',
+  'Batch limit 0',
+  'Batch limit 100',
+  'Batch limit 1 MB',
   'Too many requests in a batch; maximum batch size is 2',
   'Batch of more than 2 requests not allowed',
   'Maximum batch size is 2',
