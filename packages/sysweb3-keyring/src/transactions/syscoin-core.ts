@@ -206,10 +206,13 @@ async function readOwnedFee(
     transport
   );
   assertCurrent();
-  return fee / 1024;
+  // Blockbook quotes coins per 1,000 vB. Shift the decimal exponent so
+  // 0.00003 / 1000 cannot round above 3e-8 and then ceil to 4 sat/vB.
+  const [coefficient, exponent = '0'] = fee.toString().split('e');
+  return Number(`${coefficient}e${Number(exponent) - 3}`);
 }
 
-/** Public network fee estimate. It has no wallet, account or signing access. */
+/** Public network fee estimate in coins/vB. It has no wallet, account or signing access. */
 export async function readPublicSyscoinFee(
   explorerUrl: string,
   owner: SyscoinOwnedReadOptions
@@ -1318,10 +1321,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
           : feeRate;
       owned.read.assertCurrent();
 
-      // Convert fee rate to satoshis/byte and ensure minimum relay of 1 sat/vB
-      // Blockbook returns coins per kB; after division by 1024, some testnets
-      // can yield < 1 sat/vB (e.g., 0.9765625). Round up and clamp to 1 to
-      // avoid zero-fee transactions due to truncation when converting to BN.
+      // Round to whole sat/vB only after choosing the automatic or explicit rate.
       const satPerByte = utxoFeeRateUnits(actualFeeRate);
       const feeRateBN = new syscoinjs.utils.BN(satPerByte);
 
