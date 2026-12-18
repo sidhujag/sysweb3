@@ -24,26 +24,22 @@ import {
 } from './fixture.mjs';
 
 test(
-  'PQ SHAKE-128s matches its full registered record and separates chain/context/NEVM',
+  'PQ SHRINCS matches its full registered record and separates chain/context/NEVM',
   { timeout: 120_000 },
   async () => {
     const key = await deriveSentryOperatorKey(
-      'slh-dsa-shake-128s',
-      '01'.repeat(48)
+      'shrincs-sha256',
+      '01'.repeat(48), GENESIS
     );
-    assert.equal(key.secretKey.length, 128);
-    assert.equal(key.publicKey.length, 64);
+    assert.equal(key.secretKey.length, 96);
+    assert.equal(key.publicKey.length, 96);
     assert.deepEqual(
-      await importSentryOperatorKey(key.scheme, key.secretKey),
+      await importSentryOperatorKey(key.scheme, key.secretKey, GENESIS),
       key
     );
-    const malformed =
-      key.secretKey.slice(0, -2) +
-      (key.secretKey.slice(-2) === '00' ? '01' : '00');
-    await assert.rejects(
-      importSentryOperatorKey(key.scheme, malformed),
-      /Invalid Sentry operator/
-    );
+    await assert.rejects(importSentryOperatorKey(key.scheme, '00'.repeat(48), GENESIS));
+    await assert.rejects(importSentryOperatorKey(key.scheme, key.secretKey));
+    assert.notEqual((await importSentryOperatorKey(key.scheme, key.secretKey, 'ee'.repeat(32))).publicKey, key.publicKey);
     const commitment = concat(
       integerBytes(1, 2),
       integerBytes(2, 2),
@@ -55,14 +51,14 @@ test(
       new Uint8Array(32).fill(0x77)
     );
     const pqRecord = {
-      version: 1,
+      version: 2,
       profile: 1,
       keyVersion: 1,
       publicKey: key.publicKey,
       childKeyCommitmentHex: hex(commitment),
       activatedHeight: 1000,
     };
-    assert.equal(serializePQRecord(pqRecord).length, 124);
+    assert.equal(serializePQRecord(pqRecord).length, 140);
     const previous = previousTransaction();
     const chain = { genesisHash: GENESIS, era: 'pq-v4' };
     const node = {
@@ -104,11 +100,11 @@ test(
       /Enroll a PQ owner/
     );
     const review = reviewSentryOperation(request, context);
-    assert.equal(review.scheme, 'slh-dsa-shake-128s');
+    assert.equal(review.scheme, 'shrincs-sha256');
     assert.equal(
       locateServicePayload(decodeSentryTransaction(request.transactionHex))
         .payload.signature.length,
-      7856
+      5777
     );
     const cacheEntry = { ...PQ_OWNER };
     const signing = signSentryOperation(
@@ -166,14 +162,14 @@ test(
       () => serializePQRecord({ ...pqRecord, activatedHeight: 0 }),
       /not activated/
     );
-    assert.throws(
-      () => serializePQRecord({ ...pqRecord, profile: 2 }),
-      /profile/
-    );
+    for (const change of [{ version: 1 }, { profile: 2 }, { publicKey: 'aa'.repeat(32) },
+      { childKeyCommitmentHex: '01000400' + pqRecord.childKeyCommitmentHex.slice(8) }]) {
+      assert.throws(() => serializePQRecord({ ...pqRecord, ...change }));
+    }
   }
 );
 
-test('BLS import rejects zero/out-of-range keys and is distinct from SLH key imports', async () => {
+test('BLS import rejects zero/out-of-range keys and is distinct from SHRINCS key imports', async () => {
   await assert.rejects(
     importSentryOperatorKey('bls-basic', '00'.repeat(32)),
     /Invalid/
@@ -183,8 +179,8 @@ test('BLS import rejects zero/out-of-range keys and is distinct from SLH key imp
     /Invalid/
   );
   await assert.rejects(
-    importSentryOperatorKey('slh-dsa-shake-128s', '01'.repeat(32)),
-    /64 bytes/
+    importSentryOperatorKey('shrincs-sha256', '01'.repeat(32)),
+    /48 bytes/
   );
   await assert.rejects(
     importSentryOperatorKey('ecdsa', '01'.repeat(32)),

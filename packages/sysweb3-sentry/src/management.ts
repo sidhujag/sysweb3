@@ -39,15 +39,12 @@ import {
   validateSentryManagementRequest,
   type ManagementPayload,
 } from './management-codec.js';
-import { verifySentrySlhSignature } from './slh-verification.js';
 import {
-  SENTRY_SLH_P2MR_LEAF_VERSION,
   SENTRY_SHRINCS_OWNER_SUITE,
   SENTRY_SHRINCS_OWNER_CONTEXT,
   shrincsOwnerKeyPaysTo,
   boundCollateralP2MRRoot,
   sentryColdKeyCommitment,
-  verifyP2MRLeafSignature,
   sentryCollateralRootFromCommitment,
   sentryP2MRAddress,
   sentryP2MRRoot,
@@ -81,7 +78,8 @@ export async function importSentryAuthorityKey(
   role: SentryAuthorityRole,
   scheme: SentryAuthorityScheme,
   secretKeyHex: string,
-  crypto?: SentryShrincsOwnerCrypto
+  crypto?: SentryShrincsOwnerCrypto,
+  genesisHash?: string
 ): Promise<SentryAuthorityKey> {
   if (
     !['owner', 'operator', 'collateral', 'voting'].includes(role) ||
@@ -89,19 +87,20 @@ export async function importSentryAuthorityKey(
     (role !== 'operator' && scheme === 'bls-basic')
   )
     fail('INVALID_KEY_ROLE', 'Key scheme cannot authorize this node role');
-  if (scheme === 'shrincs-sha256') {
-    if (role !== 'owner' || !crypto) fail('INVALID_KEY_ROLE', 'SHRINCS owner signer required');
-    const seed = fromHex(secretKeyHex, 'SHRINCS owner seed', 48);
+  if (role === 'operator' && scheme !== 'secp256k1')
+    return { ...(await importSentryOperatorKey(scheme, secretKeyHex, genesisHash)), role };
+  if (scheme === 'shrincs-sha256' && role !== 'operator') {
+    const seed = fromHex(secretKeyHex, 'SHRINCS seed', 48);
     try {
-      const publicKey = await crypto.derivePublicKey(seed);
-      if (publicKey.length !== 48 || !nonzero(publicKey)) fail('INVALID_KEY', 'Invalid owner key');
+      const publicKey = role === 'owner' && crypto ? await crypto.derivePublicKey(seed) :
+        await (await import('./shrincs-verifier.js')).shrincsKeyOrSignature(role, seed);
+      if (publicKey.length !== 48 || !nonzero(publicKey)) fail('INVALID_KEY', 'Invalid SHRINCS key');
       return { role, scheme, publicKey: hex(publicKey), secretKey: hex(seed) };
     } finally {
       seed.fill(0);
     }
   }
-  if (scheme !== 'secp256k1')
-    return { ...(await importSentryOperatorKey(scheme, secretKeyHex)), role };
+  if (scheme !== 'secp256k1') fail('UNSUPPORTED_SCHEME', 'Unsupported Sentry authority scheme');
   const secret = fromHex(secretKeyHex, 'secp256k1 key', 32);
   try {
     const { deriveSentryClassicalPublicKey } = await import(
@@ -193,7 +192,7 @@ function checkRegisteredCollateral(
       (binding &&
         hex(p.pqOwnerCommitment) ===
           binding.bootstrapOwnerRoot.toLowerCase()) ||
-      (p.ownerLeafVersion === SENTRY_SLH_P2MR_LEAF_VERSION && nonzero(p.pqOwnerOpening) &&
+      (nonzero(p.pqOwnerOpening) &&
         opensCollateral(
           genesis,
           script,
@@ -258,12 +257,11 @@ function checkOwnerOpening(
     fail('WRONG_KEY', 'Owner opening does not match the registered P2MR root');
   }
   if (
-    payload.ownerLeafVersion === SENTRY_SLH_P2MR_LEAF_VERSION && votingCommitment &&
+    votingCommitment &&
     sentryP2MRRoot(
       genesisHash,
       'voting',
-      hex(payload.pqOwnerOpening),
-      payload.ownerLeafVersion
+      hex(payload.pqOwnerOpening)
     ) === votingCommitment.toLowerCase()
   )
     fail(
@@ -345,7 +343,6 @@ function reviewManagement(
     undefined,
     ownerDraft
   );
-  const shrincs = 'ownerLeafVersion' in p && p.ownerLeafVersion === SENTRY_SHRINCS_OWNER_SUITE;
   if (requiresShrincsOwner(p)) {
     const profile = context.shrincsOwnerReleaseProfile;
     if (profile?.shrincsOwnerActive !== true || profile.genesisHash !== request.chain.genesisHash ||
@@ -353,9 +350,9 @@ function reviewManagement(
       fail('UNSUPPORTED_ERA', 'Core has not activated SHRINCS owner authorization');
   }
   if (owner && isEnrolledOwnerPayload(p) &&
-      p.ownerLeafVersion !== (owner.leafVersion ?? SENTRY_SLH_P2MR_LEAF_VERSION))
+      p.ownerLeafVersion !== (owner.leafVersion ?? SENTRY_SHRINCS_OWNER_SUITE))
     fail('INVALID_OWNER', 'Incumbent owner suite differs from the registered record');
-  const ownerScheme = shrincs ? 'shrincs-sha256' : 'slh-dsa-shake-128s';
+  const ownerScheme = 'shrincs-sha256';
   validateOwnerRecord(
     owner,
     request.chain.era === 'pq-v4' &&
@@ -563,7 +560,7 @@ function reviewManagement(
                 integerBytes(p.ownerKeyVersion, 4),
                 Uint8Array.of(p.ownerLeafVersion),
                 fromHex(owner.commitment),
-                ...(p.version === 2 ? [Uint8Array.of(p.nextOwnerLeafVersion!)] : []),
+                Uint8Array.of(p.nextOwnerLeafVersion!),
                 p.pqOwnerCommitment,
                 p.pqOwnerDerivationNonce,
               ]
@@ -582,11 +579,15 @@ function reviewManagement(
           : node.ownerKeyId,
         ownerDraft ? new Uint8Array() : ownerHash,
         p.ownerProof,
-        owner ? (shrincs ? SENTRY_SHRINCS_OWNER_CONTEXT : domain) : undefined
+        owner ? SENTRY_SHRINCS_OWNER_CONTEXT : undefined
       );
     }
     if (p.kind === 'registerOperator') {
-      const registrationHash = hash256(
+      const registrationHash = prior ? hash256(concat(
+        new TextEncoder().encode('SYS_OPERATOR_RECOVERY_POP_V2'),
+        hashBytes(context.chain.genesisHash), hashBytes(p.proTxHash),
+        serializePQRecord(prior), recordBytes, p.inputsHash
+      )) : hash256(
         concat(
           new TextEncoder().encode('SYS_PQ_GLOBAL_REGISTER_V1'),
           hashBytes(context.chain.genesisHash),
@@ -599,11 +600,11 @@ function reviewManagement(
         authorizations,
         'newOperator',
         'operator',
-        'slh-dsa-shake-128s',
+        'shrincs-sha256',
         candidate.publicKey,
         registrationHash,
         p.primarySignature,
-        'SYS_PQ_GLOBAL_REGISTER_V1'
+        prior ? 'SYS_OPERATOR_RECOVERY_POP_V2' : 'SYS_PQ_GLOBAL_REGISTER_V1'
       );
     } else {
       if (!prior) fail('INVALID_CANDIDATE', 'No active operator to rotate');
@@ -621,10 +622,20 @@ function reviewManagement(
         authorizations,
         'operator',
         'operator',
-        'slh-dsa-shake-128s',
+        'shrincs-sha256',
         prior.publicKey,
         rotationHash,
         p.primarySignature,
+        'SYS_PQ_GLOBAL_ROTATE_V1'
+      );
+      addAuth(
+        authorizations,
+        'newOperator',
+        'operator',
+        'shrincs-sha256',
+        candidate.publicKey,
+        rotationHash,
+        p.candidateProof,
         'SYS_PQ_GLOBAL_ROTATE_V1'
       );
     }
@@ -701,10 +712,9 @@ function reviewManagement(
           hex(p.pqVotingCommitment) === bootstrapRoot ||
           (!ownerDraft &&
             (hex(p.pqOwnerCommitment) === bootstrapRoot ||
-              (!shrincs && (sentryColdKeyCommitment(genesis, hex(opening)) === cold ||
-                sentryP2MRRoot(genesis, 'voting', hex(opening)) === hex(p.pqVotingCommitment))) ||
-              (shrincs ? shrincsOwnerKeyPaysTo(genesis, hex(opening), payout) :
-                '5220' + sentryP2MRRoot(genesis, 'payment', hex(opening)) === payout)))
+              (sentryColdKeyCommitment(genesis, hex(opening)) === cold ||
+                sentryP2MRRoot(genesis, 'voting', hex(opening)) === hex(p.pqVotingCommitment)) ||
+              shrincsOwnerKeyPaysTo(genesis, hex(opening), payout)))
         )
           fail(
             'KEY_REUSE',
@@ -772,7 +782,7 @@ function reviewManagement(
           ownerDraft ? bootstrapRoot : hex(opening),
           digest,
           p.primarySignature,
-          shrincs ? SENTRY_SHRINCS_OWNER_CONTEXT : domain
+          SENTRY_SHRINCS_OWNER_CONTEXT
         );
       } else {
         const collateralKeyId = /^0014[0-9a-f]{40}$/.test(script)
@@ -961,7 +971,7 @@ function reviewManagement(
               context.chain.genesisHash,
               hex(p.collateralRollover.keyCommitment)
             );
-          const opening = !shrincs && nonzero(p.pqOwnerOpening)
+          const opening = nonzero(p.pqOwnerOpening)
             ? hex(p.pqOwnerOpening)
             : undefined;
           const exposedKeys = [operator, opening].filter(
@@ -1023,8 +1033,7 @@ function reviewManagement(
         if (owner) {
           if (
             owner.keyVersion < 1 ||
-            owner.activatedHeight < 0 ||
-            (!shrincs && p.primarySignature.length !== 7856)
+            owner.activatedHeight < 0
           )
             fail('INVALID_OWNER', 'Invalid current PQ owner record/signature');
           if (!ownerDraft)
@@ -1042,7 +1051,7 @@ function reviewManagement(
             ownerDraft ? owner.commitment : hex(p.pqOwnerOpening),
             ownerDraft ? new Uint8Array() : digest,
             p.primarySignature,
-            shrincs ? SENTRY_SHRINCS_OWNER_CONTEXT : 'SYS_PQ_OWNER_UPDATE_V1'
+            SENTRY_SHRINCS_OWNER_CONTEXT
           );
         } else {
           if (p.primarySignature.length !== 65)
@@ -1092,7 +1101,7 @@ function reviewManagement(
           concat(
             new TextEncoder().encode('SYS_PQ_PROVIDER_REVOKE_V1'),
             hashBytes(context.chain.genesisHash),
-            integerBytes(1, 2),
+            integerBytes(2, 2),
             integerBytes(p.version, 2),
             hashBytes(p.proTxHash),
             integerBytes(p.globalKeyVersion, 4),
@@ -1107,7 +1116,7 @@ function reviewManagement(
           authorizations,
           'operator',
           'operator',
-          'slh-dsa-shake-128s',
+          'shrincs-sha256',
           node.operatorPublicKey,
           digest,
           p.primarySignature,
@@ -1136,7 +1145,16 @@ function signatureFor(
     auth.id === 'owner'
   )
     return p.ownerProof;
+  if (p.kind === 'rotateOperator' && auth.id === 'newOperator') return p.candidateProof;
   return p.primarySignature;
+}
+
+// Core signs a distinct purpose even when both operators authorize the same rotation.
+function operatorPurpose(p: ManagementPayload, auth: SentryRequiredAuthorization) {
+  if (p.kind === 'revoke') return 3;
+  if (p.kind === 'rotateOperator') return auth.id === 'newOperator' ? 11 : 1;
+  if (p.kind === 'registerOperator') return auth.context === 'SYS_OPERATOR_RECOVERY_POP_V2' ? 13 : 0;
+  return fail('INVALID_KEY_ROLE', 'Unexpected operator authorization');
 }
 
 async function verifyAuthority(
@@ -1149,6 +1167,11 @@ async function verifyAuthority(
   const digest = fromHex(auth.digest);
   try {
     if (auth.scheme === 'shrincs-sha256') {
+      if (auth.role === 'operator') {
+        const { operatorDigest, verifyShrincs } = await import('./shrincs-verifier.js');
+        return await verifyShrincs('operator', fromHex(auth.keyIdentity, 'operator key', 48),
+          operatorDigest(digest, operatorPurpose(payload, auth)), signature);
+      }
       if (auth.role !== 'owner' || auth.context !== SENTRY_SHRINCS_OWNER_CONTEXT) return false;
       const publicKey = fromHex(auth.keyIdentity, 'owner opening', 48);
       if (crypto) return await crypto.verify(publicKey, digest, auth.context, signature);
@@ -1182,30 +1205,7 @@ async function verifyAuthority(
         fromHex(auth.keyIdentity)
       );
     }
-    if (auth.role === 'owner') {
-      if (payload.kind === 'register' && payload.boundCollateral)
-        return verifyP2MRLeafSignature(
-          SENTRY_SLH_P2MR_LEAF_VERSION,
-          payload.boundCollateral.opening,
-          digest,
-          signature,
-          new TextEncoder().encode(auth.context!)
-        );
-      if (!isEnrolledOwnerPayload(payload)) return false;
-      return verifyP2MRLeafSignature(
-        payload.ownerLeafVersion,
-        payload.pqOwnerOpening,
-        digest,
-        signature,
-        new TextEncoder().encode(auth.context!)
-      );
-    }
-    return verifySentrySlhSignature(
-      signature,
-      digest,
-      fromHex(auth.keyIdentity),
-      new TextEncoder().encode(auth.context!)
-    );
+    return false;
   } catch {
     return false;
   }
@@ -1273,7 +1273,8 @@ export async function signSentryManagementOperation(
     importedKey.role,
     importedKey.scheme,
     importedKey.secretKey,
-    crypto
+    crypto,
+    context.chain.genesisHash
   );
   if (key.publicKey !== importedKey.publicKey.toLowerCase())
     fail('KEY_MISMATCH', 'Imported authority key identity changed');
@@ -1309,7 +1310,16 @@ export async function signSentryManagementOperation(
     digest = fromHex(auth.digest);
   let signature: Uint8Array;
   try {
-    if (key.scheme === 'shrincs-sha256') {
+    if (key.scheme === 'shrincs-sha256' && key.role === 'operator') {
+      const { operatorDigest, operatorSeed, shrincsKeyOrSignature } = await import('./shrincs-verifier.js');
+      const seed = operatorSeed(secret, context.chain.genesisHash);
+      try {
+        signature = await shrincsKeyOrSignature('operator', seed,
+          operatorDigest(digest, operatorPurpose(payload, auth)), fromHex(key.publicKey));
+      } finally {
+        seed.fill(0);
+      }
+    } else if (key.scheme === 'shrincs-sha256') {
       if (!crypto || auth.context !== SENTRY_SHRINCS_OWNER_CONTEXT) fail('INVALID_KEY_ROLE', 'SHRINCS owner signer required');
       signature = await crypto.sign(secret, digest, auth.context);
     } else if (key.scheme === 'secp256k1') {
@@ -1332,13 +1342,7 @@ export async function signSentryManagementOperation(
         )
         .toBytes();
     } else {
-      const { slh_dsa_shake_128s } = await import(
-        '@noble/post-quantum/slh-dsa.js'
-      );
-      signature = slh_dsa_shake_128s.sign(digest, secret, {
-        context: new TextEncoder().encode(auth.context!),
-        extraEntropy: false,
-      });
+      fail('UNSUPPORTED_SCHEME', 'Unsupported Sentry authority scheme');
     }
   } finally {
     secret.fill(0);
@@ -1352,6 +1356,8 @@ export async function signSentryManagementOperation(
     auth.id === 'owner'
   )
     payload.ownerProof = signature!;
+  else if (payload.kind === 'rotateOperator' && auth.id === 'newOperator')
+    payload.candidateProof = signature!;
   else payload.primarySignature = signature!;
   tx.outputs[outputIndex].scriptHex = hex(
     opReturn(managementPayloadBytes(payload))
@@ -1385,8 +1391,8 @@ export function bindSentryOwnerDraft(
   )
     fail('INVALID_OWNER_DRAFT', 'Expected an owner authorization');
   const expectedSuite = payload.kind === 'register' ? payload.ownerLeafVersion : payload.nextOwnerLeafVersion;
-  const selectedSuite = local.nextOwnerLeafVersion ?? SENTRY_SLH_P2MR_LEAF_VERSION;
-  if (selectedSuite !== (expectedSuite ?? SENTRY_SLH_P2MR_LEAF_VERSION))
+  const selectedSuite = local.nextOwnerLeafVersion ?? SENTRY_SHRINCS_OWNER_SUITE;
+  if (selectedSuite !== (expectedSuite ?? SENTRY_SHRINCS_OWNER_SUITE))
     fail('OWNER_INTENT', 'Locally selected successor suite differs from approved transaction');
   const successor = fromHex(local.pqOwnerCommitment, 'successor root', 32);
   const nonce = fromHex(
@@ -1406,7 +1412,7 @@ export function bindSentryOwnerDraft(
       'Automatic owner rotation requires a fresh derived address and nonce'
     );
   }
-  const opening = fromHex(local.pqOwnerOpening, 'current owner opening', payload.ownerLeafVersion === SENTRY_SHRINCS_OWNER_SUITE ? 48 : 32);
+  const opening = fromHex(local.pqOwnerOpening, 'current owner opening', 48);
   if (payload.kind === 'register') {
     payload.boundCollateral!.opening = opening;
     payload.boundCollateral!.nonce = nonce;
@@ -1493,6 +1499,7 @@ export function matchesSentryManagementIntent(
       if (shrincs && (payload.kind === 'updateRegistrar' || (payload.kind === 'register' && payload.boundCollateral)))
         payload.primarySignature = new Uint8Array();
       else payload.primarySignature.fill(0);
+      if (payload.kind === 'rotateOperator') payload.candidateProof.fill(0);
       tx.outputs[outputIndex].scriptHex = hex(
         opReturn(managementPayloadBytes(payload))
       );
@@ -1561,7 +1568,7 @@ export function getSentryManagementCapabilities() {
       'rotateOperator',
     ] as const,
     roles: ['collateral', 'owner', 'operator', 'voting'] as const,
-    schemes: ['secp256k1', 'bls-basic', 'slh-dsa-shake-128s', 'shrincs-sha256'] as const,
+    schemes: ['secp256k1', 'bls-basic', 'shrincs-sha256'] as const,
     externalCollateralOnly: false,
     boundCollateralRegistration: true,
     selectedFundingRegistration: true,

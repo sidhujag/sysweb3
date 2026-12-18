@@ -669,7 +669,7 @@ it('keeps an owned public UTXO fee read current across a secret operation', asyn
     await f.keyring.withSecretOperation(port, options(), () => undefined);
     noBuffers(f.keyring);
     response.resolve();
-    expect(await fee).toBe(0.001 / 1024);
+    expect(await fee).toBe(1e-6);
   } finally {
     response.resolve();
     await f.keyring.destroy();

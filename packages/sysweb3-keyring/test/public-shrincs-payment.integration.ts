@@ -1,4 +1,5 @@
 import { INetworkType } from '@sidhujag/sysweb3-network';
+import { paymentP2MRRootFromCommitment } from '@sidhujag/sysweb3-sentry/p2mr';
 import { SHRINCS_WORKER_BASE64 } from '@sidhujag/sysweb3-sentry/shrincs-worker-bytes';
 import { Psbt, Transaction } from 'bitcoinjs-lib';
 import * as syscoinjs from 'syscoinjs-lib';
@@ -110,6 +111,39 @@ test.each([
       signFreshRegtestShrincsPayment: requestCompact,
     };
     try {
+      const range = { receiveStart: 0, changeStart: 13, count: 5 };
+      const individualPage = await derivePaymentWindow(
+        source,
+        network,
+        range,
+        ports,
+        current
+      );
+      const grouped = jest.fn(async (seeds: string) => {
+        const keys: string[] = [];
+        for (const key of seeds.match(/.{96}/g)!) keys.push(await begin(key));
+        return keys.join('');
+      });
+      const groupPorts = { ...ports, deriveFourShrincsPaymentKeys: grouped };
+      expect(
+        await derivePaymentWindow(source, network, range, groupPorts, current)
+      ).toEqual(individualPage);
+      expect(grouped).toHaveBeenCalledTimes(2);
+      grouped.mockResolvedValueOnce('00'.repeat(48));
+      await expect(
+        derivePaymentWindow(source, network, range, groupPorts, current)
+      ).rejects.toThrow(/key group/);
+      let active = true;
+      grouped.mockImplementationOnce(async () => {
+        active = false;
+        return '00'.repeat(192);
+      });
+      await expect(
+        derivePaymentWindow(source, network, range, groupPorts, () => {
+          if (!active) throw Error('stale window');
+        })
+      ).rejects.toThrow('stale window');
+      expect(grouped).toHaveBeenCalledTimes(4);
       const page = await derivePaymentWindow(
         source,
         network,
@@ -117,6 +151,20 @@ test.each([
         ports,
         current
       );
+      expect(
+        paymentP2MRRootFromCommitment(genesisHash, page.paymentCommitment!)
+      ).toBe(page.receive[0]!.root);
+      expect(
+        (
+          await derivePaymentWindow(
+            source,
+            network,
+            { receiveStart: 1, changeStart: 1, count: 1 },
+            ports,
+            current
+          )
+        ).paymentCommitment
+      ).toBeUndefined();
       const offline = {
         deriveRegtestShrincsPaymentPublicKey:
           ports.deriveRegtestShrincsPaymentPublicKey,
@@ -190,9 +238,13 @@ test.each([
         chainId === 57
           ? syscoinjs.utils.syscoinNetworks.mainnet
           : syscoinjs.utils.syscoinNetworks.testnet;
-      const main = new syscoinjs.SyscoinJSLib(null, network.url, sysNetwork);
-      const estimate = jest.spyOn(main, 'createTransaction');
       const hd = KeyringAccountType.HDAccount;
+      let activeAccountType: KeyringAccountType = hd;
+      const imported = {
+        address: page.receive[0]!.address,
+        xpub: page.receive[0]!.address,
+        paymentCommitment: page.paymentCommitment,
+      };
       let feeStatus: unknown = ready;
       let quotePortEnabled = false;
       const retainPreview = jest.fn();
@@ -229,12 +281,12 @@ test.each([
                 paymentProfile: 'p2mr-hd-v1',
               },
             },
-            Imported: {},
+            Imported: { 0: imported },
             Ledger: {},
             Trezor: {},
           } as any,
           activeAccountId: 0,
-          activeAccountType: hd,
+          activeAccountType,
           activeNetwork: network,
         }),
         {},
@@ -249,7 +301,9 @@ test.each([
           const path = new URL(String(args)).pathname;
           if (
             path.startsWith('/api/v2/utxo/') &&
-            decodeURIComponent(path.slice(13)) === page.descriptor
+            [page.descriptor, imported.address].includes(
+              decodeURIComponent(path.slice(13))
+            )
           )
             return Response.json([
               {
@@ -265,6 +319,13 @@ test.each([
           throw Error('Unexpected fixture request: ' + path);
         }),
       };
+      const main = new syscoinjs.SyscoinJSLib(
+        null,
+        network.url,
+        sysNetwork,
+        transport
+      );
+      const estimate = jest.spyOn(main, 'createTransaction');
       const request = {
         amount: '0.0009',
         receivingAddress: page.change[0]!.address,
@@ -298,6 +359,70 @@ test.each([
         status: ready,
         addresses: [page.receive[0]!.address],
       });
+      activeAccountType = KeyringAccountType.Imported;
+      const single = await transactions.getEstimateSysTransactionFee(
+        request,
+        transport
+      );
+      expect(single.fee).toBe(quote.fee);
+      expect(estimate.mock.calls[1][0].shrincsPayment).toEqual({
+        status: ready,
+        addresses: [imported.address],
+      });
+      expect(
+        Buffer.from(
+          PsbtUtils.fromPali(single.psbt, network).data.inputs[0]!
+            .nonWitnessUtxo!
+        ).toString('hex')
+      ).toBe(parent.toHex());
+      // A typed balance can be stale. Only the explicit sweep re-resolves it.
+      quotePortEnabled = true;
+      const boundedRecipient = syscoinjs.utils.bitcoinjs.address.toBech32(
+        Buffer.alloc(20, 42),
+        0,
+        currency
+      );
+      for (const type of [KeyringAccountType.Imported, hd]) {
+        activeAccountType = type;
+        const bounded = {
+          ...request,
+          receivingAddress: boundedRecipient,
+          isMax: true,
+        };
+        const typed = await transactions.getEstimateSysTransactionFee(
+          bounded,
+          transport
+        );
+        const outputs = PsbtUtils.fromPali(typed.psbt, network).txOutputs;
+        expect(outputs.map((o) => o.address)).toEqual([
+          boundedRecipient,
+          type === hd ? page.change[0]!.address : imported.address,
+        ]);
+        expect(outputs[1]!.value).toBe(10000n);
+        expect(outputs[0]!.value + BigInt(Math.round(typed.fee * 1e8))).toBe(
+          90000n
+        );
+        const max = await transactions.getEstimateSysTransactionFee(
+          { ...bounded, nativeSweep: true, token: null },
+          transport
+        );
+        const sweep = PsbtUtils.fromPali(max.psbt, network).txOutputs;
+        expect(sweep).toHaveLength(1);
+        expect(sweep[0]!.value + BigInt(Math.round(max.fee * 1e8))).toBe(
+          100000n
+        );
+        expect(max.grossAmount).toBe('0.001');
+      }
+      expect(retainPreview).not.toHaveBeenCalled();
+      quotePortEnabled = false;
+      activeAccountType = KeyringAccountType.Imported;
+      imported.paymentCommitment = '55'.repeat(32);
+      await expect(
+        transactions.getEstimateSysTransactionFee(request, transport)
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/matched payment profile/),
+      });
+      activeAccountType = hd;
       estimate.mockRestore();
 
       // Exercise the actual ordinary SDK Send quote. Host-only enrollment
@@ -424,6 +549,97 @@ test.each([
         expect(signature).toHaveLength(5777);
         expect(signature[0]).toBe(0xff);
       }
+
+      // A v142 parent assigns 0.1 SYSX to output zero. The v141 burn uses
+      // output one, with native change returned to the same funding script.
+      const recipient = '11'.repeat(20);
+      const makeBurn = (
+        asset = '86c340010008',
+        script = parent.outs[0]!.script,
+        value = 100000n,
+        withChange = false
+      ) => {
+        const funding = parent.clone();
+        funding.version = 142;
+        funding.outs[0]!.value = value;
+        funding.addOutput(Buffer.from('6a0701' + asset, 'hex'), 0n);
+        const burn = new Psbt();
+        burn.setVersion(141);
+        burn.addInput({
+          hash: funding.getHash(),
+          index: 0,
+          nonWitnessUtxo: funding.toBuffer(),
+        });
+        burn.addOutput({ script, value: 90000n });
+        burn.addOutput({
+          script: Buffer.from(
+            (withChange ? '6a1e0186c340020008010814' : '6a1c0186c34001010814') +
+              recipient,
+            'hex'
+          ),
+          value: 0n,
+        });
+        return burn;
+      };
+      const review = (burn: Psbt) => ({
+        version: 141 as const,
+        chainId,
+        recipient: '0x' + recipient,
+        amount: '10000000',
+        feeSatoshis: '10000',
+        unsignedHash: Buffer.from(
+          syscoinjs.utils.bitcoinjs.crypto.hash256(
+            burn.data.globalMap.unsignedTx.toBuffer()
+          )
+        ).toString('hex'),
+      });
+      const signBurn = (burn: Psbt, grant?: ReturnType<typeof review>) =>
+        signPaymentWindowPsbt(
+          burn,
+          source,
+          page.descriptor,
+          network,
+          ports,
+          current,
+          undefined,
+          undefined,
+          [],
+          undefined,
+          undefined,
+          grant
+        );
+      const walletBurn = makeBurn();
+      const grant = review(walletBurn);
+      sign.mockClear();
+      for (const updated of [
+        undefined,
+        { ...grant, chainId: chainId === 57 ? 5700 : 57 },
+        { ...grant, recipient: '0x' + '22'.repeat(20) },
+        { ...grant, amount: '1' },
+        { ...grant, feeSatoshis: '0' },
+        { ...grant, unsignedHash: '00'.repeat(32) },
+      ] as const)
+        await expect(signBurn(walletBurn, updated)).rejects.toThrow();
+      for (const unapproved of [
+        makeBurn('86c341010008'),
+        makeBurn('86c340010012'),
+        makeBurn('86c340010008', undefined, undefined, true),
+        makeBurn(undefined, psbt.txOutputs[0]!.script),
+        makeBurn(undefined, undefined, 99000n),
+      ])
+        await expect(
+          signBurn(unapproved, review(unapproved))
+        ).rejects.toThrow();
+      expect(sign).not.toHaveBeenCalled();
+      expect(walletBurn.data.inputs[0]!.finalScriptWitness).toBeUndefined();
+      await signBurn(walletBurn, grant);
+      expect(walletBurn.extractTransaction().ins[0]!.witness[0]).toHaveLength(
+        5777
+      );
+      expect(sign).toHaveBeenCalledTimes(1);
+      const sysxChange = makeBurn('86c340010012', undefined, undefined, true);
+      await signBurn(sysxChange, review(sysxChange));
+      expect(sign).toHaveBeenCalledTimes(2);
     } finally {
       source.destroy();
     }

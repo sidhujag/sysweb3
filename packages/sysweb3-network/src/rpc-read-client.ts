@@ -68,19 +68,17 @@ export class RpcReadCapabilities {
   }
 }
 
-class RpcBatchRefused extends Error {}
 class RpcBatchAmbiguous extends Error {}
 class RpcBatchReplan extends RpcResponseIntegrityError {
   constructor() {
     super('Queued RPC batch requires a smaller size', false);
   }
 }
-class RpcPayloadTooLarge extends Error {
-  constructor(readonly endpointLimit = false) {
+class RpcBatchLimit extends Error {
+  constructor(readonly maximum = Infinity) {
     super();
   }
 }
-class RpcBatchLimit extends Error {}
 const validParams = (value: unknown): boolean =>
   value !== null && typeof value === 'object';
 export class RpcReadError extends Error {
@@ -136,14 +134,19 @@ const batchFailure = (value: unknown): Error | undefined => {
       /too (?:large|many)|more than\s+\d+|(?:maximum|max)\s+(?:batch|request|item|size)|(?:batch|array|request|item)[ -]?(?:size|count|length)|batch[ -]?limit/i.test(
         error.message
       )
-    )
-      return new RpcBatchLimit();
+    ) {
+      const hint =
+        /^(?:batch limit|maximum batch size is) ([1-9]\d{0,2})[.!]?$/i.exec(
+          error.message.trim()
+        );
+      return new RpcBatchLimit(hint ? Number(hint[1]) : undefined);
+    }
     if (
       /unsupported|not support|not allowed|invalid (?:request|batch|array)/i.test(
         error.message
       )
     )
-      return new RpcBatchRefused();
+      return new RpcBatchLimit(1);
   }
   return undefined;
 };
@@ -279,22 +282,6 @@ export class JsonRpcReadClient {
         );
         let localBatchLimit = this.batchLimit;
         let attempts = 0;
-        const recordBatchLimit = (error: unknown, count: number) => {
-          if (count <= 1) return;
-          if (
-            error instanceof RpcBatchRefused ||
-            error instanceof RpcPayloadTooLarge ||
-            error instanceof RpcBatchLimit
-          ) {
-            const limit =
-              error instanceof RpcBatchRefused
-                ? 1
-                : Math.min(this.batchLimit, Math.ceil(count / 2));
-            if (error instanceof RpcPayloadTooLarge && !error.endpointLimit)
-              localBatchLimit = Math.min(localBatchLimit, limit);
-            else this.batchLimit = limit;
-          }
-        };
         const request = (
           rows: readonly RpcReadRequest[],
           batch: boolean,
@@ -307,9 +294,12 @@ export class JsonRpcReadClient {
             signal,
             async (url, body) => {
               if (byteLength(body) > this.options.maxRequestBytes) {
-                const error = new RpcPayloadTooLarge();
-                recordBatchLimit(error, rows.length);
-                throw error;
+                if (rows.length > 1)
+                  localBatchLimit = Math.min(
+                    localBatchLimit,
+                    Math.ceil(rows.length / 2)
+                  );
+                throw new RpcBatchLimit();
               }
               const headers = new Headers(this.options.requestInit.headers);
               headers.set('Content-Type', 'application/json');
@@ -335,8 +325,7 @@ export class JsonRpcReadClient {
                       throw new Error('RPC attempt limit exceeded');
                   },
                   validate: (response) => {
-                    if (response.status === 413)
-                      throw new RpcPayloadTooLarge(true);
+                    if (response.status === 413) throw new RpcBatchLimit();
                     if (
                       response.status !== 200 &&
                       !(batch && response.status === 400)
@@ -377,7 +366,13 @@ export class JsonRpcReadClient {
                         'RPC error response exceeded size limit',
                         false
                       );
-                    recordBatchLimit(error, rows.length);
+                    // A declared count can skip failed probes, never slow the
+                    // geometric fallback or relax a previously learned limit.
+                    if (rows.length > 1 && error instanceof RpcBatchLimit)
+                      this.batchLimit = Math.min(
+                        error.maximum,
+                        Math.ceil(rows.length / 2)
+                      );
                     return error;
                   },
                 }
@@ -443,14 +438,8 @@ export class JsonRpcReadClient {
               }
               return rows.map(() => ({ status: 'rejected', reason: error }));
             }
-            if (
-              rows.length > 1 &&
-              (error instanceof RpcBatchRefused ||
-                error instanceof RpcPayloadTooLarge ||
-                error instanceof RpcBatchLimit)
-            ) {
+            if (rows.length > 1 && error instanceof RpcBatchLimit)
               return executeChunks(rows);
-            }
             return rows.map(() => ({ status: 'rejected', reason: error }));
           }
         };

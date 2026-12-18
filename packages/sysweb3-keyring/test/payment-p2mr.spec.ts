@@ -4,9 +4,9 @@ import {
   encodeRegtestShrincsBackup,
   paymentP2MRLeafHash,
   paymentP2MRRoot,
-  verifyP2MRLeafSignature,
 } from '@sidhujag/sysweb3-sentry/p2mr';
-import { Psbt, Transaction } from 'bitcoinjs-lib';
+import { SHRINCS_WORKER_BASE64 } from '@sidhujag/sysweb3-sentry/shrincs-worker-bytes';
+import { Psbt, Transaction, script as bscript } from 'bitcoinjs-lib';
 import * as varuint from 'varuint-bitcoin';
 
 import {
@@ -16,6 +16,7 @@ import {
   signRegtestShrincsPsbt,
   signP2MRPaymentPsbt,
 } from '../src/payment-p2mr';
+import { PsbtUtils } from '../src/utils/psbt';
 
 const network = {
   kind: INetworkType.Syscoin,
@@ -25,6 +26,20 @@ const network = {
   label: 'Syscoin Mainnet',
   url: 'https://example.invalid',
 };
+
+async function loadWorker() {
+  const module = await WebAssembly.compile(Buffer.from(SHRINCS_WORKER_BASE64, 'base64'));
+  return (await WebAssembly.instantiate(module)).exports as unknown as {
+    memory: WebAssembly.Memory;
+    public_address(): number;
+    seed_address(): number;
+    digest_address(): number;
+    signature_address(): number;
+    verify_payment(domain: number): number;
+    run_payment(op: number, domain: number): number;
+    verify_owner(size: number): number;
+  };
+}
 
 function witnessStack(serialized: Uint8Array): Buffer[] {
   let offset = 0;
@@ -46,7 +61,7 @@ function witnessStack(serialized: Uint8Array): Buffer[] {
 }
 
 test('signs a P2MR payment against every authenticated parent', async () => {
-  const generated = await generateP2MRPaymentBackup();
+  const generated = await generateP2MRPaymentBackup(paymentP2MRNetwork(network).genesisHash);
   const { genesisHash } = paymentP2MRNetwork(network);
   const address = await previewP2MRPaymentBackup(generated.backup, network);
   const script = Buffer.from(
@@ -75,7 +90,7 @@ test('signs a P2MR payment against every authenticated parent', async () => {
     address.address
   );
   const witness = witnessStack(signed.data.inputs[0]!.finalScriptWitness!);
-  expect(witness.map((item) => item.length)).toEqual([7856, 32, 68, 33]);
+  expect(witness.map((item) => item.length)).toEqual([5777, 48, 68, 33]);
   const digest = Transaction.fromBuffer(
     Buffer.from(signed.data.globalMap.unsignedTx.toBuffer())
   ).hashForWitnessV1(
@@ -85,20 +100,82 @@ test('signs a P2MR payment against every authenticated parent', async () => {
     Transaction.SIGHASH_DEFAULT,
     Buffer.from(paymentP2MRLeafHash(genesisHash, generated.publicKey), 'hex')
   );
-  await expect(
-    verifyP2MRLeafSignature(
-      0xc2,
-      witness[1]!,
-      digest,
-      witness[0]!,
-      new TextEncoder().encode('SYS_P2MR_SLH128S_SPEND_V1')
-    )
-  ).resolves.toBe(true);
+  const wasm = await loadWorker();
+  const memory = new Uint8Array(wasm.memory.buffer);
+  memory.set(witness[1]!, wasm.public_address());
+  memory.set(digest, wasm.digest_address());
+  memory.set(witness[0]!, wasm.signature_address());
+  expect(wasm.verify_payment(0)).toBe(1);
+  expect(wasm.verify_payment(3)).toBe(0);
   expect(signed.extractTransaction().ins[0]!.witness).toHaveLength(4);
 });
 
+test('a restored Core payment key requires the same complete SYSX review', async () => {
+  const { genesisHash } = paymentP2MRNetwork(network);
+  const { backup, publicKey } = await generateP2MRPaymentBackup(genesisHash);
+  const { address } = await previewP2MRPaymentBackup(backup, network);
+  const script = Buffer.from('5220' + paymentP2MRRoot(genesisHash, publicKey), 'hex');
+  const parent = new Transaction();
+  parent.version = 142;
+  parent.addInput(Buffer.alloc(32, 7), 0);
+  parent.addOutput(script, 100000n);
+  parent.addOutput(Buffer.from('6a070186c340010008', 'hex'), 0n);
+  const burn = new Psbt();
+  burn.setVersion(141);
+  burn.addInput({ hash: parent.getHash(), index: 0, nonWitnessUtxo: parent.toBuffer() });
+  burn.addOutput({ script, value: 90000n });
+  burn.addOutput({ script: Buffer.from('6a1c0186c34001010814' + '11'.repeat(20), 'hex'), value: 0n });
+  const tx = Transaction.fromBuffer(Buffer.from(burn.data.globalMap.unsignedTx.toBuffer()));
+  const review = { version: 141, chainId: 57, recipient: '0x' + '11'.repeat(20), amount: '10000000',
+    feeSatoshis: '10000', unsignedHash: Buffer.from(tx.getHash(false)).toString('hex') } as const;
+  const sign = (grant?: Parameters<typeof signP2MRPaymentPsbt>[6]) =>
+    signP2MRPaymentPsbt(burn, backup, network, address, undefined, undefined, grant);
+  for (const wrong of [undefined, { ...review, chainId: 5700 }, { ...review, amount: '2' },
+    { ...review, recipient: '0x' + '22'.repeat(20) }, { ...review, feeSatoshis: '9999' }] as const)
+    await expect(sign(wrong)).rejects.toThrow();
+  expect(burn.data.inputs[0]!.finalScriptWitness).toBeUndefined();
+  await sign(review);
+  expect(burn.extractTransaction().ins[0]!.witness.map(item => item.length)).toEqual([5777, 48, 68, 33]);
+});
+
+test('a SYSX mint and its native payout require separate, exact reviews', async () => {
+  const { genesisHash } = paymentP2MRNetwork(network);
+  const { backup, publicKey } = await generateP2MRPaymentBackup(genesisHash);
+  const { address } = await previewP2MRPaymentBackup(backup, network);
+  const script = Buffer.from('5220' + paymentP2MRRoot(genesisHash, publicKey), 'hex');
+  let parent = new Transaction();
+  parent.version = 2;
+  parent.addInput(Buffer.alloc(32, 7), 0);
+  parent.addOutput(script, 100000n);
+  for (const version of [140, 138] as const) {
+    const psbt = new Psbt();
+    psbt.setVersion(version);
+    psbt.addInput({ hash: parent.getHash(), index: 0, nonWitnessUtxo: parent.toBuffer() });
+    // The wallet parses the mint envelope. Core authenticates its inclusion proof.
+    const payload = version === 140
+      ? '0186c340010008' + '01'.repeat(64) + '000001aa0180000001bb' + '02'.repeat(64)
+      : '0186c34001010800';
+    psbt.addOutput({ script, value: version === 140 ? 90000n : 10000000n });
+    psbt.addOutput({ script: bscript.compile([0x6a, Buffer.from(payload, 'hex')]), value: 0n });
+    if (version === 138) psbt.addOutput({ script, value: 80000n });
+    const tx = Transaction.fromBuffer(Buffer.from(psbt.data.globalMap.unsignedTx.toBuffer()));
+    const review = { version, chainId: 57, recipient: script.toString('hex'), amount: '10000000',
+      feeSatoshis: '10000', unsignedHash: Buffer.from(tx.getHash(false)).toString('hex') };
+    const sign = (grant?: Parameters<typeof signP2MRPaymentPsbt>[6]) =>
+      signP2MRPaymentPsbt(psbt, backup, network, address, undefined, undefined, grant);
+    for (const wrong of [undefined, { ...review, version: 141 }, { ...review, chainId: 5700 },
+      { ...review, recipient: '5220' + 'ff'.repeat(32) }, { ...review, amount: '9999999' },
+      { ...review, feeSatoshis: '1' }, { ...review, unsignedHash: '00'.repeat(32) }] as const)
+      await expect(sign(wrong)).rejects.toThrow();
+    expect(psbt.data.inputs[0]!.finalScriptWitness).toBeUndefined();
+    await sign(review);
+    parent = PsbtUtils.fromPali(PsbtUtils.toPali(psbt), network).extractTransaction();
+    expect(parent.ins[0]!.witness.map(item => item.length)).toEqual([5777, 48, 68, 33]);
+  }
+});
+
 test('refuses a missing or inconsistent parent and another network', async () => {
-  const generated = await generateP2MRPaymentBackup();
+  const generated = await generateP2MRPaymentBackup(paymentP2MRNetwork(network).genesisHash);
   const address = await previewP2MRPaymentBackup(generated.backup, network);
   const { genesisHash } = paymentP2MRNetwork(network);
   const script = Buffer.from(
@@ -140,11 +217,11 @@ test('refuses a missing or inconsistent parent and another network', async () =>
       { ...network, chainId: 5700, slip44: 1 },
       address.address
     )
-  ).rejects.toThrow(/selected network/);
+  ).rejects.toThrow(/network/);
 });
 
 test('worker results require the exact payment transcript and a current signing session', async () => {
-  const generated = await generateP2MRPaymentBackup();
+  const generated = await generateP2MRPaymentBackup(paymentP2MRNetwork(network).genesisHash);
   const address = await previewP2MRPaymentBackup(generated.backup, network);
   const { genesisHash } = paymentP2MRNetwork(network);
   const script = Buffer.from(`5220${paymentP2MRRoot(genesisHash, generated.publicKey)}`, 'hex');
@@ -154,7 +231,7 @@ test('worker results require the exact payment transcript and a current signing 
   const psbt = new Psbt();
   psbt.addInput({ hash: parent.getHash(), index: 0, nonWitnessUtxo: parent.toBuffer() });
   psbt.addOutput({ script: Buffer.from('0014' + '03'.repeat(20), 'hex'), value: 90000n });
-  const badSigner = jest.fn(async () => '00'.repeat(7856));
+  const badSigner = jest.fn(async () => '00'.repeat(5777));
   await expect(signP2MRPaymentPsbt(psbt, generated.backup, network, address.address, badSigner))
     .rejects.toThrow(/Invalid P2MR payment signature/);
   expect(badSigner).toHaveBeenCalledTimes(1);
@@ -173,7 +250,7 @@ test('worker results require the exact payment transcript and a current signing 
 
 test('registration rejects a cold collateral address derived from the funding key before the signer runs', async () => {
   const { sentryP2MRRoot } = await import('@sidhujag/sysweb3-sentry/p2mr');
-  const key = await generateP2MRPaymentBackup();
+  const key = await generateP2MRPaymentBackup(paymentP2MRNetwork(network).genesisHash);
   const { genesisHash } = paymentP2MRNetwork(network);
   const address = await previewP2MRPaymentBackup(key.backup, network);
   const tx = new Transaction();
@@ -208,6 +285,7 @@ test('registration rejects a cold collateral address derived from the funding ke
 test('external registration compares the fee signer with the committed cold key before revealing it', async () => {
   const {
     bindSentryOwnerDraft,
+    readShrincsOwnerReleaseProfile,
     boundCollateralP2MRRoot,
     buildSentryRegistration,
     deriveSentryOwnerKey,
@@ -215,7 +293,7 @@ test('external registration compares the fee signer with the committed cold key 
     sentryP2MRRoot,
     signSentryManagementOperation,
   } = await import('@sidhujag/sysweb3-sentry');
-  const feeKey = await generateP2MRPaymentBackup();
+  const feeKey = await generateP2MRPaymentBackup(paymentP2MRNetwork(network).genesisHash);
   const { genesisHash } = paymentP2MRNetwork(network);
   const chain = { genesisHash, era: 'pq-v4' as const };
   const feeAccount = await previewP2MRPaymentBackup(feeKey.backup, network);
@@ -253,6 +331,10 @@ test('external registration compares the fee signer with the committed cold key 
       previousTransactions: [feeParent.toHex()],
       maxFeeSatoshis: '1000',
       allowOwnerPreparation: true,
+      shrincsOwnerReleaseProfile: readShrincsOwnerReleaseProfile(57, {
+        chain: 'main', blocks: 10, p2mr: { genesisHash, preparationActive: true, nextBlockHeight: 11,
+          shrincsPaymentActive: true, shrincsOwnerActive: true, paymentSignatureSuite: 'shrincs-sha256-v1' },
+      }),
       registration: {
         collateralTransactionHex: collateral.toHex(),
         collateralVout: 0,
@@ -264,7 +346,34 @@ test('external registration compares the fee signer with the committed cold key 
       pqOwnerCommitment: '44'.repeat(32),
       pqOwnerDerivationNonce: '33'.repeat(32),
     });
-    const { transactionHex } = await signSentryManagementOperation(bound, context, owner, 'owner');
+    const { transactionHex } = await signSentryManagementOperation(bound, context, owner, 'owner', {
+      async derivePublicKey(seed) {
+        expect(Buffer.from(seed).toString('hex')).toBe(owner.secretKey);
+        return Uint8Array.from(Buffer.from(owner.publicKey, 'hex'));
+      },
+      async sign(seed, digest, domain) {
+        expect(domain).toBe('SYS_SENTRY_SHRINCS_OWNER_V1');
+        const wasm = await loadWorker();
+        try {
+          const memory = new Uint8Array(wasm.memory.buffer);
+          memory.set(seed, wasm.seed_address());
+          memory.set(digest, wasm.digest_address());
+          expect(wasm.run_payment(1, 2)).toBe(1);
+          return new Uint8Array(wasm.memory.buffer).slice(wasm.signature_address(), wasm.signature_address() + 5777);
+        } finally {
+          new Uint8Array(wasm.memory.buffer).fill(0);
+        }
+      },
+      async verify(publicKey, digest, domain, signature) {
+        expect(domain).toBe('SYS_SENTRY_SHRINCS_OWNER_V1');
+        const wasm = await loadWorker();
+        const memory = new Uint8Array(wasm.memory.buffer);
+        memory.set(publicKey, wasm.public_address());
+        memory.set(digest, wasm.digest_address());
+        memory.set(signature, wasm.signature_address());
+        return wasm.verify_owner(signature.length) === 1;
+      },
+    });
     const registration = Transaction.fromHex(transactionHex);
     const psbt = new Psbt();
     psbt.setVersion(registration.version);
@@ -285,7 +394,7 @@ test('external registration compares the fee signer with the committed cold key 
   expect(signer).not.toHaveBeenCalled();
   expect(reused.data.inputs[0]!.finalScriptWitness).toBeUndefined();
 
-  const separate = await makeRegistration((await generateP2MRPaymentBackup()).publicKey);
+  const separate = await makeRegistration((await generateP2MRPaymentBackup(paymentP2MRNetwork(network).genesisHash)).publicKey);
   await signP2MRPaymentPsbt(separate, feeKey.backup, network, feeAccount.address);
   expect(separate.extractTransaction().ins[0]!.witness).toHaveLength(4);
 }, 120_000);
@@ -294,8 +403,8 @@ test('the PAYMENT signer authenticates mode-2 output and keeps its own cold key 
   const { buildSentryRegistration, sentryColdKeyCommitment, sentryP2MRRoot } =
     await import('@sidhujag/sysweb3-sentry');
   const { genesisHash } = paymentP2MRNetwork(network);
-  const payer = await generateP2MRPaymentBackup();
-  const separate = await generateP2MRPaymentBackup();
+  const payer = await generateP2MRPaymentBackup(paymentP2MRNetwork(network).genesisHash);
+  const separate = await generateP2MRPaymentBackup(paymentP2MRNetwork(network).genesisHash);
   const { address } = await previewP2MRPaymentBackup(payer.backup, network);
   const parent = new Transaction();
   parent.addInput(Buffer.alloc(32, 0x42), 0);
@@ -633,4 +742,32 @@ test('ordinary mnemonic receive/0 only uses a stateless signature even when an e
   } finally {
     source.destroy();
   }
+});
+
+test('a SYS conversion binds the newly issued amount separately from carried SYSX', async () => {
+  const { genesisHash } = paymentP2MRNetwork(network);
+  const { backup, publicKey } = await generateP2MRPaymentBackup(genesisHash);
+  const { address } = await previewP2MRPaymentBackup(backup, network);
+  const script = Buffer.from('5220' + paymentP2MRRoot(genesisHash, publicKey), 'hex');
+  const parent = new Transaction();
+  parent.version = 142;
+  parent.addInput(Buffer.alloc(32, 8), 0);
+  parent.addOutput(script, 10100000n);
+  parent.addOutput(Buffer.from('6a070186c340010008', 'hex'), 0n);
+  const psbt = new Psbt();
+  psbt.setVersion(139);
+  psbt.addInput({ hash: parent.getHash(), index: 0, nonWitnessUtxo: parent.toBuffer() });
+  // 0.1 SYS consumed plus 0.1 SYSX already owned gives 0.2 SYSX on output one.
+  psbt.addOutput({ script: Buffer.from('6a070186c340010112', 'hex'), value: 10000000n });
+  psbt.addOutput({ script, value: 90000n });
+  const tx = Transaction.fromBuffer(Buffer.from(psbt.data.globalMap.unsignedTx.toBuffer()));
+  const review = { version: 139, chainId: 57, recipient: script.toString('hex'), amount: '10000000',
+    feeSatoshis: '10000', unsignedHash: Buffer.from(tx.getHash(false)).toString('hex') } as const;
+  const sign = (grant?: Parameters<typeof signP2MRPaymentPsbt>[6]) =>
+    signP2MRPaymentPsbt(psbt, backup, network, address, undefined, undefined, grant);
+  for (const wrong of [undefined, { ...review, amount: '20000000' }, { ...review, feeSatoshis: '10010000' }])
+    await expect(sign(wrong)).rejects.toThrow();
+  expect(psbt.data.inputs[0]!.finalScriptWitness).toBeUndefined();
+  await sign(review);
+  expect(psbt.extractTransaction().ins[0]!.witness.map(item => item.length)).toEqual([5777, 48, 68, 33]);
 });

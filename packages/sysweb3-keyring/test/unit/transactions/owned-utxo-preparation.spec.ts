@@ -18,6 +18,7 @@ import {
   SyscoinTransactionsCore,
 } from '../../../src/transactions/syscoin-core';
 import { PsbtUtils } from '../../../src/utils/psbt';
+import { utxoFeeRateUnits } from '../../../src/utils/utxo-fee-rate';
 
 import type { KeyringStoragePort } from '../../../src/software';
 
@@ -130,7 +131,7 @@ const accountRoute = (xpub: string) =>
   `${base}/api/v2/xpub/${xpub}?tokens=used&details=tokens`;
 const fundingRoute = (identifier: string) =>
   `${base}/api/v2/utxo/${identifier}`;
-const fee = () => Response.json({ result: '0.00001024' });
+const fee = () => Response.json({ result: '0.00001000' });
 
 beforeEach(() => {
   jest
@@ -294,6 +295,19 @@ it('requires ownership and routes real legacy PSBT fee, funding and prevout thro
   );
   expect(psbt.data.inputs[0].finalScriptSig).toBeUndefined();
   expect(ambient).not.toHaveBeenCalled();
+
+  expect(Math.round(quote.fee * 1e8)).toBe(11 + 148 + 2 * 34);
+  // Older accounts lack the public compression marker. Never accept it from a caller.
+  state.accounts.Imported[account.id] = { ...account, p2pkhCompressed: undefined };
+  const restored = await ring.syscoinTransaction.getEstimateSysTransactionFee(
+    {
+      ...request,
+      feeRate: 1e-8,
+      txOptions: { p2pkhFunding: { address: account.address, compressed: true } },
+    },
+    owned(reply).options
+  );
+  expect(Math.round(restored.fee * 1e8)).toBe(11 + 180 + 2 * 34);
 
   advertised = 70000;
   const dishonest = owned(reply);
@@ -609,6 +623,22 @@ it('revokes a held fee after a real software session is transferred away and bac
   expect(globalThis.fetch).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['0.00000001', 1e-11, 1],
+  ['0.00001024', 1.024e-8, 2],
+  ['0.00003000', 3e-8, 3],
+  ['0.00100000', 1e-6, 100],
+] as const)(
+  'reads decimal Blockbook quote %s coins/kvB as %p coins/vB',
+  async (result, expected, units) => {
+    const read = owned(() => Response.json({ result }));
+    const rate = await readPublicSyscoinFee(endpoint, read.options);
+    expect(read.calls).toEqual([feeUrl]);
+    expect(rate).toBe(expected);
+    expect(utxoFeeRateUnits(rate)).toBe(units);
+  }
+);
+
 it('requires scoped fee reads, separates public fee, and refuses async guards or wrong endpoints', async () => {
   const { ring } = await fixture();
   const ambient = jest.mocked(globalThis.fetch);
@@ -620,7 +650,7 @@ it('requires scoped fee reads, separates public fee, and refuses async guards or
   const read = owned(() => Response.json({ result: '0.00002048' }));
   await expect(
     ring.syscoinTransaction.getRecommendedFee(endpoint, read.options)
-  ).resolves.toBe(0.00000002);
+  ).resolves.toBe(2.048e-8);
   expect(read.calls).toEqual([feeUrl]);
   await expect(
     ring.syscoinTransaction.getRecommendedFee(endpoint, {

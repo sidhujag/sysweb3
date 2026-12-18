@@ -306,7 +306,7 @@ jest.mock('syscoinjs-lib', () => {
         tokens: [],
         address: 'tsys1q4v8sagt0znwaxdscrzhvu8t33n7vj8j45czpv4',
       }),
-      fetchEstimateFee: jest.fn().mockResolvedValue(10), // Return reasonable fee rate (10 satoshis per 1024 bytes)
+      fetchEstimateFee: jest.fn().mockResolvedValue(10), // coins/kvB
       fetchBackendRawTx: jest.fn().mockResolvedValue('mockedRawTx'),
       fetchBackendUTXOS: jest.fn().mockResolvedValue([]),
       sanitizeBlockbookUTXOs: jest.fn().mockReturnValue([]),

@@ -38,7 +38,7 @@ import { serializeWitness } from './utils/witness';
 
 import type { INetwork } from '@sidhujag/sysweb3-network';
 
-/** Bind a network-independent Core payment backup to exactly one selected chain. */
+/** Bind a Core payment backup to exactly one selected chain. */
 export function paymentP2MRNetwork(network: INetwork): {
   genesisHash: string;
   hrp: string;
@@ -70,7 +70,7 @@ export async function previewP2MRPaymentBackup(
   network: INetwork
 ): Promise<{ address: string; paymentCommitment: string; publicKey: string }> {
   const { genesisHash, hrp } = paymentP2MRNetwork(network);
-  const { publicKey } = await decodeP2MRPaymentBackup(encoded);
+  const { publicKey } = await decodeP2MRPaymentBackup(encoded, genesisHash);
   return {
     address: paymentAddressForPublicKey(genesisHash, hrp, publicKey),
     paymentCommitment: paymentP2MRKeyCommitment(genesisHash, publicKey),
@@ -93,11 +93,12 @@ export async function signP2MRPaymentPsbt(
   network: INetwork,
   accountAddress: string,
   signLocally?: SignP2MRPayment,
-  assertCurrent: () => void = () => undefined
+  assertCurrent: () => void = () => undefined,
+  transfer?: ReviewedSysxTransfer
 ): Promise<Psbt> {
   const { genesisHash, hrp } = paymentP2MRNetwork(network);
   assertCurrent();
-  const publicKey = paymentP2MRBackupPublicKey(encodedBackup);
+  const publicKey = paymentP2MRBackupPublicKey(encodedBackup, genesisHash);
   const derivedAddress = paymentAddressForPublicKey(
     genesisHash,
     hrp,
@@ -115,6 +116,8 @@ export async function signP2MRPaymentPsbt(
   if (unsigned.ins.length !== psbt.data.inputs.length || !unsigned.ins.length)
     throw new Error('Invalid P2MR payment PSBT');
 
+  if (isBridgeVersion(unsigned.version) || transfer)
+    assertReviewedTransfer(unsigned, network, transfer);
   if (unsigned.version === 80) {
     const reusedCold = Buffer.from(
       '5220' + sentryP2MRRoot(genesisHash, 'collateral', publicKey),
@@ -154,7 +157,9 @@ export async function signP2MRPaymentPsbt(
       if (opening.address !== derivedAddress || opening.leafHash !== leafHash)
         throw new Error('P2MR signer returned an unexpected payment key');
       return opening.witness;
-    }
+    },
+    true,
+    transfer
   );
 }
 
@@ -169,6 +174,11 @@ export interface RegtestShrincsPorts {
     network: INetwork,
     assertCurrent: () => void
   ) => Promise<void>;
+  /** Four consecutive 48-byte mnemonic children in, four public keys out, both lowercase hex. */
+  deriveFourShrincsPaymentKeys?: (
+    seeds: string,
+    assertCurrent: () => void
+  ) => Promise<string>;
   deriveRegtestShrincsPaymentPublicKey?: (
     seed: string,
     assertCurrent: () => void
@@ -349,6 +359,13 @@ async function describeShrincsPayment(
   assertCurrent: () => void
 ) {
   const publicKey = await deriveShrincsPublicKey(backup, ports, assertCurrent);
+  return describeShrincsKey(publicKey, registration);
+}
+
+function describeShrincsKey(
+  publicKey: string,
+  registration: ShrincsRegistration
+) {
   const opening = registration.open(publicKey);
   const address = sentryP2MRAddress(
     opening.scriptPubKey.slice(4),
@@ -365,16 +382,20 @@ async function deriveShrincsPublicKey(
   assertCurrent();
   if (!ports.deriveRegtestShrincsPaymentPublicKey)
     throw new Error('SHRINCS key derivation unavailable');
+  const publicKey = await ports.deriveRegtestShrincsPaymentPublicKey(
+    paymentSeedHex(backup),
+    assertCurrent
+  );
+  assertCurrent();
+  return publicKey;
+}
+
+function paymentSeedHex(backup: string) {
   const seed = decodeRegtestShrincsBackup(backup);
   try {
-    const publicKey = await ports.deriveRegtestShrincsPaymentPublicKey(
-      Buffer.from(seed.buffer, seed.byteOffset, seed.byteLength).toString(
-        'hex'
-      ),
-      assertCurrent
+    return Buffer.from(seed.buffer, seed.byteOffset, seed.byteLength).toString(
+      'hex'
     );
-    assertCurrent();
-    return publicKey;
   } finally {
     seed.fill(0);
   }
@@ -453,7 +474,8 @@ async function signRegisteredShrincsPsbt(
   successor?: Readonly<{
     outpoint: { txid: string; vout: number };
     signing?: PaymentSuccessorSigning;
-  }>
+  }>,
+  transfer?: ReviewedSysxTransfer
 ) {
   const snapshot = Buffer.from(psbt.toBuffer());
   const guard = () => {
@@ -475,12 +497,12 @@ async function signRegisteredShrincsPsbt(
     Buffer.from(psbt.data.globalMap.unsignedTx.toBuffer())
   );
   if (
-    unsigned.version !== 2 ||
+    unsigned.version !== (transfer?.version ?? 2) ||
     !unsigned.ins.length ||
     unsigned.ins.length !== psbt.data.inputs.length
   )
     throw new Error(
-      'SHRINCS wallet payments require an ordinary version-2 transaction'
+      'SHRINCS wallet payments require an ordinary version-2 transaction or a reviewed SYSX transfer'
     );
   const account =
     accountId === undefined
@@ -564,8 +586,105 @@ async function signRegisteredShrincsPsbt(
         throw new Error('Invalid SHRINCS payment signature');
       return [signature, publicKey, opening.leafScript, opening.controlBlock];
     },
-    true
+    true,
+    transfer
   );
+}
+
+type ReviewedSysxTransfer = NonNullable<
+  import('./types').SyscoinOwnedReadOptions['reviewedSysxTransfer']
+>;
+
+function isBridgeVersion(version: number) {
+  return version >= 138 && version <= 141;
+}
+
+function assertReviewedTransfer(
+  tx: Transaction,
+  network: INetwork,
+  transfer?: ReviewedSysxTransfer
+) {
+  if (
+    !transfer ||
+    network.chainId !== transfer.chainId ||
+    !isBridgeVersion(tx.version) ||
+    tx.version !== transfer.version ||
+    Buffer.from(tx.getHash(false)).toString('hex') !== transfer.unsignedHash
+  )
+    throw new Error('SYSX transfer does not match review');
+}
+
+// The host checks canonical transfer encoding and authorizes the exact unsigned bytes.
+// Independently account for both assets using authenticated parents, never PSBT hints.
+function verifyWalletTransfer(
+  tx: Transaction,
+  script: Buffer,
+  fee: bigint,
+  sysx: bigint,
+  review: ReviewedSysxTransfer
+) {
+  const index = tx.outs.findIndex((out) => out.script[0] === 0x6a);
+  const data = tx.outs[index];
+  const allocations = syscoinUtils.getAllocationsFromTx(tx) ?? [];
+  const allocation = allocations[0];
+  const convert = tx.version === 139;
+  const mint = tx.version === 140;
+  const credit = mint || convert;
+  const payout = tx.version === 138 ? tx.outs[0]?.value ?? 0n : 0n;
+  // Only v138 creates native SYS. The value-bearing v139 data output
+  // consumes native input and credits that exact amount of new SYSX.
+  const paidFee = fee + payout;
+  if (
+    !data ||
+    syscoinUtils.bitcoinjs.script.decompile(data.script)?.length !== 2 ||
+    (convert
+      ? data.value <= 0n || data.value.toString() !== review.amount
+      : data.value !== 0n) ||
+    tx.outs.some((out, i) => i !== index && !script.equals(Buffer.from(out.script))) ||
+    allocations.length !== 1 ||
+    allocation?.assetGuid !== '123456' ||
+    !allocation.values.length ||
+    paidFee < 0n ||
+    paidFee.toString() !== review.feeSatoshis
+  )
+    throw new Error('SYSX transfer outputs or fee do not match review');
+  if (tx.version === 141) {
+    if (
+      !/^0x[0-9a-f]{40}$/.test(review.recipient) ||
+      /^0x0{40}$/.test(review.recipient) ||
+      Buffer.from(data.script.slice(-21)).toString('hex') !==
+        '14' + review.recipient.slice(2)
+    )
+      throw new Error('SYSX transfer destination does not match review');
+  } else if (
+    script.toString('hex') !== review.recipient ||
+    (credit
+      ? (mint && sysx !== 0n) || allocation.values.length !== 1
+      : index === 0 ||
+        payout.toString() !== review.amount ||
+        data.script[data.script.length - 1] !== 0)
+  ) {
+    throw new Error('SYSX payout does not match review');
+  }
+  if (convert) sysx += data.value;
+  const seen = new Set<number>();
+  for (const output of allocation.values) {
+    const n = Number(output.n);
+    const amount = BigInt(output.value.toString());
+    if (
+      !tx.outs[n] ||
+      seen.has(n) ||
+      amount <= 0n ||
+      amount > 999999999999999999n ||
+      (credit && n === index) ||
+      ((mint || n === index) && amount.toString() !== review.amount)
+    )
+      throw new Error('Invalid SYSX transfer allocation');
+    seen.add(n);
+    if (!mint) sysx -= amount;
+  }
+  if ((!credit && !seen.has(index)) || (!mint && sysx !== 0n))
+    throw new Error('Unbalanced SYSX transfer');
 }
 
 async function finalizePaymentInputs(
@@ -575,8 +694,10 @@ async function finalizePaymentInputs(
   leafHashHex: string,
   assertCurrent: () => void,
   signDigest: (digest: string, inputIndex: number) => Promise<string[]>,
-  nativeOnly = false
+  checkAssets = false,
+  transfer?: ReviewedSysxTransfer
 ): Promise<Psbt> {
+  let sysx = 0n;
   const prevouts = psbt.data.inputs.map((input, index) => {
     if (!input.nonWitnessUtxo)
       throw new Error(
@@ -587,26 +708,30 @@ async function finalizePaymentInputs(
     if (!Buffer.from(previous.getHash()).equals(Buffer.from(outpoint.hash)))
       throw new Error(`P2MR input ${index} previous transaction mismatch`);
     if (
-      nativeOnly &&
+      checkAssets &&
       (previous.version === 128 ||
         previous.version === 0x7400 ||
         (previous.version >= 138 && previous.version <= 142))
     ) {
       // The indexer may omit an allocation. Only the authenticated parent commits to it.
       const allocations = syscoinUtils.getAllocationsFromTx(previous);
-      if (
-        !allocations.length ||
-        allocations.some(
-          (allocation) =>
-            !Array.isArray(allocation.values) ||
-            allocation.values.some(
-              (output) => Number(output.n) === outpoint.index
-            )
-        )
-      )
-        throw new Error(
-          'Ordinary SHRINCS payments cannot spend asset allocations'
-        );
+      if (!allocations.length)
+        throw new Error('Missing parent asset allocations');
+      for (const allocation of allocations) {
+        if (!Array.isArray(allocation.values))
+          throw new Error('Invalid parent asset allocations');
+        for (const output of allocation.values) {
+          if (Number(output.n) !== outpoint.index) continue;
+          if (!transfer || allocation.assetGuid !== '123456')
+            throw new Error(
+              'Ordinary SHRINCS payments cannot spend asset allocations'
+            );
+          const amount = BigInt(output.value.toString());
+          sysx += amount;
+          if (amount <= 0n || sysx > 999999999999999999n)
+            throw new Error('Invalid SYSX input');
+        }
+      }
     }
     const output = previous.outs[outpoint.index];
     if (!output)
@@ -625,6 +750,22 @@ async function finalizePaymentInputs(
   });
   const scripts = prevouts.map((output) => output.script);
   const amounts = prevouts.map((output) => output.value);
+  if (transfer) {
+    if (
+      scripts.some(
+        (script, i) =>
+          !approvedScript.equals(Buffer.from(script)) ||
+          psbt.data.inputs[i]?.finalScriptWitness ||
+          psbt.data.inputs[i]?.finalScriptSig ||
+          psbt.data.inputs[i]?.partialSig?.length
+      )
+    )
+      throw new Error('SYSX transfer requires wallet funding');
+    const fee =
+      amounts.reduce((n, v) => n + v, 0n) -
+      unsigned.outs.reduce((n, out) => n + out.value, 0n);
+    verifyWalletTransfer(unsigned, approvedScript, fee, sysx, transfer);
+  }
   const leafHash = Buffer.from(leafHashHex, 'hex');
   const approvedPsbt = psbt.toBuffer();
   const witnesses = new Map<number, Buffer>();
@@ -854,14 +995,14 @@ function paymentChild(
     : source.childBackup(branch, index);
 }
 
-/** Only the returned script roots and their indices may leave the wallet. */
+/** Only cache the mint commitment for the selected receive address, never the key. */
 export async function derivePaymentWindow(
   backup: PaymentSource,
   network: INetwork,
   range: PaymentWindowRequest,
   ports: RegtestShrincsPorts,
   guard: () => void
-): Promise<PaymentWindow> {
+): Promise<PaymentWindow & { paymentCommitment?: string }> {
   validatePaymentRange(range.receiveStart, range.count);
   validatePaymentRange(range.changeStart, range.count);
   const shrincs =
@@ -872,29 +1013,63 @@ export async function derivePaymentWindow(
       : await requireShrincsPaymentWindowNetwork(network, backup, ports, guard)
     : undefined;
   const { genesisHash, hrp } = registration ?? paymentP2MRNetwork(network);
+  let paymentCommitment: string | undefined;
   const branches: string[] = [];
   for (const branch of [0, 1] as const) {
     const roots: string[] = [];
     const start = branch === 0 ? range.receiveStart : range.changeStart;
+    let group = '';
     for (let offset = 0; offset < range.count; offset++) {
       guard();
-      const child = await paymentChild(
-        backup,
-        genesisHash,
-        branch,
-        start + offset
-      );
-      const root = registration
-        ? (
-            await describeShrincsPayment(child, registration, ports, guard)
-          ).opening.scriptPubKey.slice(4)
-        : paymentP2MRRoot(genesisHash, paymentP2MRBackupPublicKey(child));
+      const index = start + offset;
+      if (!registration) {
+        const child = await paymentChild(backup, genesisHash, branch, index);
+        const root = paymentP2MRRoot(
+          genesisHash,
+          paymentP2MRBackupPublicKey(child, genesisHash)
+        );
+        guard();
+        roots.push(root);
+        continue;
+      }
+      if (
+        !group &&
+        registration.releaseStatus &&
+        typeof backup !== 'string' &&
+        ports.deriveFourShrincsPaymentKeys &&
+        offset + 4 <= range.count
+      ) {
+        let seeds = '';
+        for (let i = 0; i < 4; i++) {
+          guard();
+          seeds += paymentSeedHex(backup.childBackup(branch, index + i));
+        }
+        guard();
+        group = await ports.deriveFourShrincsPaymentKeys(seeds, guard);
+        guard();
+        if (typeof group !== 'string' || !/^[0-9a-f]{384}$/.test(group))
+          throw new Error('Invalid SHRINCS payment key group');
+      }
+      const publicKey = group
+        ? group.slice(0, 96)
+        : await deriveShrincsPublicKey(
+            await paymentChild(backup, genesisHash, branch, index),
+            ports,
+            guard
+          );
+      group = group.slice(96);
+      const root = describeShrincsKey(
+        publicKey,
+        registration
+      ).opening.scriptPubKey.slice(4);
+      if (registration.releaseStatus && branch === 0 && index === 0)
+        paymentCommitment = paymentP2MRKeyCommitment(genesisHash, publicKey);
       guard();
       roots.push(root);
     }
     branches.push(roots.join(''));
   }
-  return parsePaymentWindow(
+  const page = parsePaymentWindow(
     [
       'p2mrw1',
       genesisHash,
@@ -905,6 +1080,7 @@ export async function derivePaymentWindow(
     genesisHash,
     hrp
   );
+  return paymentCommitment ? { ...page, paymentCommitment } : page;
 }
 
 export async function signPaymentWindowPsbt(
@@ -914,11 +1090,12 @@ export async function signPaymentWindowPsbt(
   network: INetwork,
   ports: RegtestShrincsPorts,
   guard: () => void,
-  signSlh?: SignP2MRPayment,
+  signPayment?: SignP2MRPayment,
   freshParentAccountId?: number,
   watchPages: readonly string[] = [],
   successorSigning?: PaymentSuccessorSigning,
-  getSuccessorOrigin?: GetPaymentSuccessorOrigin
+  getSuccessorOrigin?: GetPaymentSuccessorOrigin,
+  transfer?: ReviewedSysxTransfer
 ) {
   const shrincs =
     typeof backup !== 'string' || backup.startsWith('sysshrincsdev1:');
@@ -948,6 +1125,11 @@ export async function signPaymentWindowPsbt(
   const tx = Transaction.fromBuffer(
     Buffer.from(working.data.globalMap.unsignedTx.toBuffer())
   );
+  if (transfer || isBridgeVersion(tx.version)) {
+    if (!registration?.releaseStatus || typeof backup === 'string')
+      throw new Error('SYSX transfer does not match review');
+    assertReviewedTransfer(tx, network, transfer);
+  }
   const extra: [0 | 1, { index: number; root: string; address: string }][] = [];
   const possibleSuccessors: [Transaction, SuccessorOutpoint, boolean][] = [];
   const known = new Set(
@@ -1029,7 +1211,9 @@ export async function signPaymentWindowPsbt(
             branch === 0 &&
             child.index === 0
             ? freshParentAccountId
-            : undefined
+            : undefined,
+          undefined,
+          transfer
         );
       else
         await signP2MRPaymentPsbt(
@@ -1037,7 +1221,7 @@ export async function signPaymentWindowPsbt(
           secret,
           network,
           child.address,
-          signSlh,
+          signPayment,
           current
         );
       signed = true;
@@ -1076,7 +1260,8 @@ export async function signPaymentWindowPsbt(
         ports,
         current,
         undefined,
-        original ? { outpoint, signing: successorSigning } : undefined
+        original ? { outpoint, signing: successorSigning } : undefined,
+        transfer
       );
       signed = true;
       return true;

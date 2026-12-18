@@ -17,7 +17,7 @@ import {
   uint,
   vector,
 } from './bytes.js';
-import { paymentP2MRRoot } from './p2mr.js';
+import { sentryP2MRRoot } from './p2mr.js';
 import { readHistoricalOutputs } from './historical-outputs.js';
 import {
   type ServicePayload,
@@ -55,7 +55,7 @@ export function checkPaymentPayoutKey(
   ...scripts: string[]
 ): void {
   if (scripts.some((script) => /^5220[0-9a-f]{64}$/i.test(script))) {
-    const exposedPayout = '5220' + paymentP2MRRoot(genesisHash, publicKey);
+    const exposedPayout = '5220' + sentryP2MRRoot(genesisHash, 'payment', publicKey);
     if (scripts.some((script) => script.toLowerCase() === exposedPayout))
       fail('KEY_REUSE', 'A payment payout cannot use an exposed authority key');
   }
@@ -158,7 +158,7 @@ export function serializePQRecord(
   allowUnactivated = false
 ): Uint8Array {
   if (
-    record.version !== 1 ||
+    record.version !== 2 ||
     record.profile !== 1 ||
     uint(record.keyVersion, 32, 'keyVersion') === 0
   ) {
@@ -167,7 +167,7 @@ export function serializePQRecord(
       'Unsupported PQ global key record version/profile'
     );
   }
-  const publicKey = fromHex(record.publicKey, 'PQ public key', 32);
+  const publicKey = fromHex(record.publicKey, 'PQ public key', 48);
   if (!nonzero(publicKey))
     fail('INVALID_PQ_RECORD', 'PQ public key cannot be zero');
   const child = fromHex(record.childKeyCommitmentHex, 'child commitment', 80);
@@ -245,7 +245,7 @@ export function serviceAuthorizationDigest(
     concat(
       new TextEncoder().encode(PQ_SERVICE_DOMAIN),
       hashBytes(context.chain.genesisHash, 'genesisHash'),
-      integerBytes(1, 2),
+      integerBytes(2, 2),
       integerBytes(payload.version, 2),
       hashBytes(payload.proTxHash, 'proTxHash'),
       integerBytes(payload.globalKeyVersion!, 4),
@@ -380,7 +380,7 @@ export function reviewSentryOperation(
   const authorizationHash = hex(serviceAuthorizationDigest(payload, context));
   return {
     operation: 'updateService',
-    scheme: payload.version === 4 ? 'slh-dsa-shake-128s' : 'bls-basic',
+    scheme: payload.version === 4 ? 'shrincs-sha256' : 'bls-basic',
     chain: expectedChain,
     proTxHash: payload.proTxHash,
     changes: {
@@ -412,7 +412,7 @@ export function getSentryCapabilities() {
     version: 1 as const,
     operations: ['updateService'] as const,
     eras: ['legacy-v3', 'pq-v4'] as const,
-    schemes: ['bls-basic', 'slh-dsa-shake-128s'] as const,
+    schemes: ['bls-basic', 'shrincs-sha256'] as const,
     keyRoles: ['operator'] as const,
     feeSigning: 'separate-after-operator-authorization' as const,
     protocolSources: {

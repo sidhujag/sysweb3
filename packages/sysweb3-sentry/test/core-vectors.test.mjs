@@ -2,18 +2,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { bls12_381 } from '@noble/curves/bls12-381.js';
-import { slh_dsa_shake_128s } from '@noble/post-quantum/slh-dsa.js';
+import { operatorDigest, operatorSeed, shrincsKeyOrSignature, verifyShrincs } from '../dist/shrincs-verifier.js';
 import {
   buildSentryServiceUpdate,
   decodeSentryTransaction,
   deriveSentryOperatorKey,
   importSentryOperatorKey,
-  paymentP2MRRoot,
+  sentryP2MRRoot,
   reviewSentryOperation,
 } from '../dist/index.js';
 import { locateServicePayload, payloadBytes } from '../dist/codec.js';
 import {
-  PQ_SERVICE_DOMAIN,
   serializePQRecord,
   serviceAuthorizationDigest,
 } from '../dist/review.js';
@@ -74,13 +73,14 @@ test(
   { timeout: 120_000 },
   async () => {
     const key = await deriveSentryOperatorKey(
-      'slh-dsa-shake-128s',
-      vectors.pq.seed
+      'shrincs-sha256',
+      vectors.pq.seed,
+      vectors.pq.genesisHash
     );
-    assert.equal(key.secretKey, vectors.pq.secretKey);
+    assert.equal(key.secretKey, vectors.pq.seed);
     assert.equal(key.publicKey, vectors.pq.publicKey);
     const record = {
-      version: 1,
+      version: 2,
       profile: 1,
       keyVersion: 1,
       publicKey: key.publicKey,
@@ -117,7 +117,7 @@ test(
       inputs: funding,
       outputs: [],
       operatorPayoutScript:
-        '5220' + paymentP2MRRoot(chain.genesisHash, key.publicKey),
+        '5220' + sentryP2MRRoot(chain.genesisHash, 'payment', key.publicKey),
     });
     assert.throws(
       () => reviewSentryOperation(exposed, context),
@@ -125,29 +125,12 @@ test(
     );
     const digest = serviceAuthorizationDigest(payload, context);
     assert.equal(hex(digest), vectors.pq.authorizationHash);
-    const domain = new TextEncoder().encode(PQ_SERVICE_DOMAIN);
-    assert.equal(hex(domain), vectors.pq.contextHex);
-    const signature = slh_dsa_shake_128s.sign(digest, fromHex(key.secretKey), {
-      context: domain,
-      extraEntropy: false,
-    });
-    assert.equal(hex(signature), vectors.pq.signature);
-    assert.equal(
-      slh_dsa_shake_128s.verify(
-        fromHex(vectors.pq.signature),
-        digest,
-        fromHex(key.publicKey),
-        { context: domain }
-      ),
-      true
-    );
-    assert.equal(
-      slh_dsa_shake_128s.verify(
-        fromHex(vectors.pq.signature),
-        digest,
-        fromHex(key.publicKey)
-      ),
-      false
-    );
+    const auth = operatorDigest(digest, 2);
+    const seed = operatorSeed(fromHex(key.secretKey), chain.genesisHash);
+    const pub = fromHex(key.publicKey);
+    const signature = await shrincsKeyOrSignature('operator', seed, auth, pub);
+    assert.equal(hex(hash256(signature)), vectors.pq.signatureHash);
+    assert.equal(await verifyShrincs('operator', pub, auth, signature), true);
+    assert.equal(await verifyShrincs('operator', pub, operatorDigest(digest, 3), signature), false);
   }
 );

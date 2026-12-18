@@ -1,4 +1,4 @@
-export type SentryScheme = 'bls-basic' | 'slh-dsa-shake-128s';
+export type SentryScheme = 'bls-basic' | 'shrincs-sha256';
 export type SentryEra = 'legacy-v3' | 'pq-v4';
 
 export interface SentryChain {

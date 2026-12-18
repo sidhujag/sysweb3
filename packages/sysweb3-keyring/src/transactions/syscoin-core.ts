@@ -206,10 +206,13 @@ async function readOwnedFee(
     transport
   );
   assertCurrent();
-  return fee / 1024;
+  // Blockbook quotes coins per 1,000 vB. Shift the decimal exponent so
+  // 0.00003 / 1000 cannot round above 3e-8 and then ceil to 4 sat/vB.
+  const [coefficient, exponent = '0'] = fee.toString().split('e');
+  return Number(`${coefficient}e${Number(exponent) - 3}`);
 }
 
-/** Public network fee estimate. It has no wallet, account or signing access. */
+/** Public network fee estimate in coins/vB. It has no wallet, account or signing access. */
 export async function readPublicSyscoinFee(
   explorerUrl: string,
   owner: SyscoinOwnedReadOptions
@@ -234,6 +237,7 @@ export type SyscoinUtxoReadContext = Readonly<{
   withPaymentSuccessorDerivation?: SyscoinOwnedReadOptions['withPaymentSuccessorDerivation'];
   discoverCompactOutputs?: SyscoinOwnedReadOptions['discoverCompactOutputs'];
   getPaymentSuccessorOrigin?: SyscoinOwnedReadOptions['getPaymentSuccessorOrigin'];
+  reviewedSysxTransfer?: SyscoinOwnedReadOptions['reviewedSysxTransfer'];
   allocateUtxoAddress?: SyscoinOwnedReadOptions['allocateUtxoAddress'];
   getP2MRIssuedState?: SyscoinOwnedReadOptions['getP2MRIssuedState'];
   authorizeP2MRWatchPage?: SyscoinOwnedReadOptions['authorizeP2MRWatchPage'];
@@ -289,7 +293,9 @@ type OwnedPreparation = Readonly<{
   account: Readonly<{
     address: string;
     xpub: string;
+    p2pkhCompressed?: boolean;
     paymentSuite?: 'regtest-shrincs';
+    paymentCommitment?: string;
     paymentProfile?: IKeyringAccountState['paymentProfile'];
   }>;
   accountId: number;
@@ -320,7 +326,9 @@ export function captureOwnedSyscoinRead(
   const account = Object.freeze({
     address: selected.address,
     xpub: selected.xpub,
+    p2pkhCompressed: selected.p2pkhCompressed,
     ...(selected.paymentSuite && { paymentSuite: selected.paymentSuite }),
+    paymentCommitment: selected.paymentCommitment,
     ...(selected.paymentProfile && { paymentProfile: selected.paymentProfile }),
   });
   const network = Object.freeze({ ...activeNetwork });
@@ -334,7 +342,9 @@ export function captureOwnedSyscoinRead(
       current.activeAccountType !== activeAccountType ||
       selected?.address !== account.address ||
       selected?.xpub !== account.xpub ||
+      selected?.p2pkhCompressed !== account.p2pkhCompressed ||
       selected?.paymentSuite !== account.paymentSuite ||
+      selected?.paymentCommitment !== account.paymentCommitment ||
       selected?.paymentProfile !== account.paymentProfile ||
       current.activeNetwork.kind !== network.kind ||
       current.activeNetwork.chainId !== network.chainId ||
@@ -364,6 +374,9 @@ export function captureOwnedSyscoinRead(
       reservePaymentSuccessor: options.reservePaymentSuccessor,
       discoverCompactOutputs: options.discoverCompactOutputs,
       getPaymentSuccessorOrigin: options.getPaymentSuccessorOrigin,
+      ...(options.reviewedSysxTransfer && {
+        reviewedSysxTransfer: Object.freeze({ ...options.reviewedSysxTransfer }),
+      }),
       withPaymentSuccessorDerivation: options.withPaymentSuccessorDerivation,
       ...(options.authorizeP2MRWatchPage && {
         authorizeP2MRWatchPage: options.authorizeP2MRWatchPage,
@@ -828,6 +841,13 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
     const isSingleAddressImported =
       activeAccountType === KeyringAccountType.Imported &&
       xpub === account.address;
+    // A P2PKH address cannot reveal the public key length of older imports.
+    delete finalTxOptions.p2pkhFunding;
+    if (isSingleAddressImported && !token)
+      finalTxOptions.p2pkhFunding = {
+        address: account.address,
+        compressed: account.p2pkhCompressed === true,
+      };
 
     // For imported extended-key accounts we store BIP84 xpubs (zpub/vpub).
     // Blockbook derives different address branches depending on version bytes, so preserve xpub as-is.
@@ -1216,22 +1236,31 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
         main.blockbookURL !== preparation.read.network.url
       )
         throw new Error('Owned UTXO read adapter is unavailable');
-      const publicHd =
-        preparation.account.paymentProfile === 'p2mr-hd-v1' &&
-        (preparation.read.network.chainId === 57 ||
-          preparation.read.network.chainId === 5700);
-      const publicStatus = publicHd
+      const { account, accountType, read } = preparation;
+      const hdPayment = account.paymentProfile === 'p2mr-hd-v1';
+      const publicPayment =
+        (read.network.chainId === 57 || read.network.chainId === 5700) &&
+        (hdPayment ||
+          (accountType === KeyringAccountType.Imported &&
+            account.xpub === account.address &&
+            account.paymentCommitment !== undefined));
+      const publicStatus = publicPayment
         ? await getPublicPaymentFeeStatus?.()
         : undefined;
       preparation.read.assertCurrent();
       if (
-        publicHd &&
+        publicPayment &&
         (!publicStatus ||
           typeof syscoinjs.utils.shrincsPaymentSuiteActive !== 'function' ||
           !syscoinjs.utils.shrincsPaymentSuiteActive(
             main.network,
             publicStatus
-          ))
+          ) ||
+          (!hdPayment &&
+            syscoinjs.utils.paymentAddressFromCommitment(
+              account.paymentCommitment,
+              main.network
+            ) !== account.address))
       )
         throw new Error(
           'Public SHRINCS fee sizing requires the matched payment profile'
@@ -1240,29 +1269,28 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
         ...preparation,
         main,
         getOwnedAddress,
-        paymentUtxos:
-          preparation.account.paymentProfile === 'p2mr-hd-v1'
-            ? await this.paymentWindowUtxos(
-                preparation.read,
-                getPaymentWindows,
-                getSuccessorOutputs
-              )
-            : undefined,
+        paymentUtxos: hdPayment
+          ? await this.paymentWindowUtxos(
+              preparation.read,
+              getPaymentWindows,
+              getSuccessorOutputs
+            )
+          : undefined,
         excluded: excludedOutpointIds(excludedOutpoints),
       };
-      if (owned.account.paymentProfile === 'p2mr-hd-v1' && token?.guid)
+      if (hdPayment && token?.guid)
         throw new Error('SHRINCS payments currently support native SYS only');
       const selectedToken = token ? { ...token } : token;
       // Only the selected account can establish which opening a v2 address uses.
       delete finalTxOptions.regtestShrincsPaymentAddress;
       delete finalTxOptions.regtestShrincsPaymentAddresses;
       delete finalTxOptions.shrincsPayment;
-      if (publicHd && owned.paymentUtxos) {
+      if (publicPayment) {
         finalTxOptions.shrincsPayment = {
           status: publicStatus,
-          addresses: [
-            ...new Set(owned.paymentUtxos.utxos.map((row) => row.address)),
-          ],
+          addresses: owned.paymentUtxos
+            ? [...new Set(owned.paymentUtxos.utxos.map((row) => row.address))]
+            : [account.address],
         };
       }
       if (
@@ -1293,10 +1321,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
           : feeRate;
       owned.read.assertCurrent();
 
-      // Convert fee rate to satoshis/byte and ensure minimum relay of 1 sat/vB
-      // Blockbook returns coins per kB; after division by 1024, some testnets
-      // can yield < 1 sat/vB (e.g., 0.9765625). Round up and clamp to 1 to
-      // avoid zero-fee transactions due to truncation when converting to BN.
+      // Round to whole sat/vB only after choosing the automatic or explicit rate.
       const satPerByte = utxoFeeRateUnits(actualFeeRate);
       const feeRateBN = new syscoinjs.utils.BN(satPerByte);
 
@@ -1315,7 +1340,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
       );
 
       owned.read.assertCurrent();
-      if (publicHd || owned.account.paymentSuite === 'regtest-shrincs') {
+      if (publicPayment || owned.account.paymentSuite === 'regtest-shrincs') {
         await attachRegtestPaymentParents(result.psbt, owned.read);
         owned.read.assertCurrent();
       }
@@ -1324,7 +1349,7 @@ export class SyscoinTransactionsCore implements ISyscoinTransactions {
         (publicStatus as { p2mr?: { genesisHash?: unknown } }).p2mr
           ?.genesisHash;
       if (
-        publicHd &&
+        hdPayment &&
         paymentSuccessorQuote &&
         typeof genesis === 'string' &&
         result.changeAddress &&
