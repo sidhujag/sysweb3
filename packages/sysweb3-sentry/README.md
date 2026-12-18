@@ -65,7 +65,7 @@ from a backup.
 
 ## Build and tests
 
-Repository development and CI use Node.js 26.12.1, pinned in the root `.nvmrc`.
+Repository development and CI use Node.js 26.15.1, pinned in the root `.nvmrc`.
 The package's Node consumer requirement remains the range in its `engines` field.
 
 `npm ci && npm test` inside this package. Tests use synthetic funding fixtures and

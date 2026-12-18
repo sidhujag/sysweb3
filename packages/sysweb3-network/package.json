@@ -78,5 +78,8 @@
         "types/rpc-read-client.d.ts"
       ]
     }
+  },
+  "resolutions": {
+    "ws": "8.23.3"
   }
 }
