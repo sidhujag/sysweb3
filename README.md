@@ -71,7 +71,7 @@ console.log(sysweb3);
 
 ## Development
 
-Use Node.js 26.12.1, pinned in `.nvmrc`, and Yarn 1.22.22 for repository builds and
+Use Node.js 26.15.1, pinned in `.nvmrc`, and Yarn 1.22.22 for repository builds and
 tests. Run `nvm install && nvm use` before installing dependencies. This build
 toolchain pin does not change the published SDK packages' runtime requirements.
 

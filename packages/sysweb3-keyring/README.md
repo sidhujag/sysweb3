@@ -53,9 +53,9 @@ partitions needs its own atomic implementation or a single owner.
 ## Installation
 
 ```bash
-npm install @sidhujag/sysweb3-keyring syscoinjs-lib@1.0.279
+npm install @sidhujag/sysweb3-keyring@2.1.28 syscoinjs-lib@2.1.2
 # or
-yarn add @sidhujag/sysweb3-keyring syscoinjs-lib@1.0.279
+yarn add @sidhujag/sysweb3-keyring@2.1.28 syscoinjs-lib@2.1.2
 ```
 
 ## Usage

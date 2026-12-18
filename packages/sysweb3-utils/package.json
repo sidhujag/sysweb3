@@ -33,14 +33,17 @@
     "ethers": "^6.17.0"
   },
   "peerDependencies": {
-    "syscoinjs-lib": "2.1.1"
+    "syscoinjs-lib": "2.1.2"
   },
   "devDependencies": {
     "@types/crypto-js": "^4.1.1",
     "@types/node": "^17.0.23",
     "jest": "^29.7.0",
     "rimraf": "^6.1.2",
-    "syscoinjs-lib": "2.1.1",
+    "syscoinjs-lib": "2.1.2",
     "typescript": "^5.3.3"
+  },
+  "resolutions": {
+    "ws": "8.23.3"
   }
 }

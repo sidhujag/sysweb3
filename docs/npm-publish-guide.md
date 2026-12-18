@@ -1,6 +1,6 @@
 # Publishing the SysWeb3 SDK to npm
 
-Use a clean checkout of the reviewed release with Node.js 26.12.1 and Yarn 1.22.22.
+Use a clean checkout of the reviewed release with Node.js 26.15.1 and Yarn 1.22.22.
 The root package is private. Publish individual packages under `@sidhujag`.
 
 > **`yarn build:all` publishes packages.** It calls `publishCode`, which runs
@@ -10,7 +10,7 @@ The root package is private. Publish individual packages under `@sidhujag`.
 ## Release order
 
 First verify `coinselectsyscoin@1.2.2`, then `syscointx-js@2.1.1`, then
-`syscoinjs-lib@2.1.1`. Keep `@sidhujag/sysweb3-core@1.0.30` unchanged.
+`syscoinjs-lib@2.1.2`. Keep `@sidhujag/sysweb3-core@1.0.30` unchanged.
 Sentry can ship independently. Release Keyring last.
 
 | Package | Version | Prerequisites |
