@@ -4,6 +4,6 @@ These temporary packages are for matching pre-activation Core and wallet tests.
 Use the official npm releases once reviewed and published.
 
 ## Sentry
-Source revision  in sidhujag/sysweb3.
-From packages/sysweb3-sentry run ,
- and .
+Source revision `e1d2b38a56a03654438408ec40c4e00c2152adc9` in sidhujag/sysweb3.
+From packages/sysweb3-sentry run `npm ci --ignore-scripts`, `npm test`
+and `npm pack --ignore-scripts`.
