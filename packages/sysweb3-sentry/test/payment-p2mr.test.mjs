@@ -11,8 +11,8 @@ import { verifyShrincs } from '../dist/shrincs-verifier.js';
 
 const genesis = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
 const pub = 'c4ad0efb83fc556a191ceb15c5dd816014af7adef512acf90eb30d7b8ae4072514a655445d3b889ab15d9253db1ad5c0';
-const commitment = 'da39f041063a0390f5346f958350043a6a31bb9e84936f51402d5f9ba5ce93a4';
-const program = '875bc2c4e0cdc22ebac158b6d5ce733d9ab0c82c1b124ebb9db95664a43ce4b8';
+const commitment = '90e91743a9829cab07165fe1856b2a59a264d5174d760527930e291e68735e0e';
+const program = '05481ab81f6fe08b5e84b8822d04926def3c543f0e7d9f6ff6d41896164cb003';
 // Core wallet/pqkey_tests.cpp, purpose 8 synthetic master.
 const backup = 'syspqkey2:5350514b020208c4ad0efb83fc556a191ceb15c5dd816014af7adef512acf90eb30d7b8ae4072514a655445d3b889ab15d9253db1ad5c0000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f941152008c340ab4c7f1f124ea67ece42acbcb8590e7ad05ac6ff451d2c2a228651197e8';
 const master = Uint8Array.from({ length: 32 }, (_, n) => n);
@@ -24,7 +24,7 @@ test('Core payment-only record, commitment, address and stateless witness', asyn
   assert.equal(paymentP2MRKeyCommitment(genesis, pub), commitment);
   assert.equal(paymentP2MRRoot(genesis, pub), program);
   assert.equal(paymentP2MRRootFromCommitment(genesis, commitment), program);
-  assert.equal(sentryP2MRAddress(program, 'bcrt'), 'bcrt1zsadu938qehpzawkptzmdtnnn8kdtpjpvrvfyawuah9txffpuujuqnlz4a4');
+  assert.equal(sentryP2MRAddress(program, 'bcrt'), 'bcrt1zq4yp4wqldlsgkh5yhzpz6pyjdhhnc4plpe7e7mlk6svfv9jvkqps9luc7e');
   const digest = '42'.repeat(32);
   const signed = await signP2MRPaymentDigest(backup, genesis, digest, 'bcrt');
   assert.equal(signed.address, sentryP2MRAddress(program, 'bcrt'));

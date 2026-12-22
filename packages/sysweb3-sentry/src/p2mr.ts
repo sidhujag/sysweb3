@@ -96,7 +96,7 @@ export function sentryP2MRRoot(
 export function paymentP2MRKeyCommitment(genesisHash: string, publicKey: string): string {
   const key = fromHex(publicKey, 'SHRINCS payment public key', 48);
   if (!nonzero(key)) fail('INVALID_KEY', 'SHRINCS public key cannot be zero');
-  return hex(taggedHash('Syscoin/P2MR/SHRINCS/PaymentKey/dev', hashBytes(genesisHash), key));
+  return hex(taggedHash('Syscoin/P2MR/SHRINCS/PaymentKey/v1', hashBytes(genesisHash), key));
 }
 
 export function paymentP2MRRootFromCommitment(genesisHash: string, commitmentHex: string): string {
@@ -339,13 +339,16 @@ function authorityRoot(
   commitment: Uint8Array,
   leafVersion: number
 ): string {
-  const script = concat(
+  return scriptRoot(authorityLeaf(genesis, role, commitment), leafVersion);
+}
+
+function authorityLeaf(genesis: Uint8Array, role: 'payment' | 'collateral', commitment: Uint8Array): Uint8Array {
+  return concat(
     role === 'payment' ? Uint8Array.of(0x53) : new Uint8Array(),
     vector(genesis),
     vector(commitment),
     Uint8Array.of(0xac)
   );
-  return scriptRoot(script, leafVersion);
 }
 
 function scriptRoot(script: Uint8Array, leafVersion: number): string {
@@ -550,6 +553,59 @@ export function sentryColdKeyCommitment(genesisHash: string, publicKey: string):
   return displayHash(shrincsColdCommitment(hashBytes(genesisHash), shrincsSentryOpeningKey(publicKey)));
 }
 
+/** Match Core's 67-byte unbound and 101-byte registration-bound cold leaves. */
+export function shrincsCollateralOpening(
+  genesisHash: string, publicKey: string, bootstrapOwnerRoot?: string
+): ShrincsSentryOpening {
+  if (bootstrapOwnerRoot !== undefined)
+    return shrincsBoundCollateralOpening(genesisHash, bootstrapOwnerRoot, publicKey);
+  const genesis = hashBytes(genesisHash, 'genesis hash');
+  const commitment = shrincsColdCommitment(genesis, shrincsSentryOpeningKey(publicKey));
+  return shrincsSentryRoleOpening(authorityLeaf(genesis, 'collateral', commitment));
+}
+
+/** A Core backup authenticates the original owner root. Never substitute a later owner from the live roster. */
+export async function importSentryCollateralBackup(encoded: string, genesisHash: string): Promise<SentryAuthorityKey> {
+  return withRoleBackup(encoded, genesisHash, 'collateral', (seed, key, owner) => {
+    const publicKey = hex(key);
+    const bootstrapOwnerRoot = owner.length ? hex(owner) : undefined;
+    shrincsCollateralOpening(genesisHash, publicKey, bootstrapOwnerRoot);
+    return {
+      role: 'collateral', scheme: 'shrincs-sha256', secretKey: hex(seed), publicKey,
+      ...(bootstrapOwnerRoot ? { bootstrapOwnerRoot } : {}),
+    };
+  });
+}
+
+/** Only signs a cold spend for the exact reviewed funding address. */
+export async function signSentryCollateralSpendDigest(
+  key: SentryAuthorityKey, genesisHash: string, hrp: string, digestHex: string, expectedAddress: string
+): Promise<{ leafHash: string; witness: string[] }> {
+  if (key.role !== 'collateral' || key.scheme !== 'shrincs-sha256')
+    fail('INVALID_KEY_ROLE', 'Expected a cold collateral key');
+  const opening = shrincsCollateralOpening(genesisHash, key.publicKey, key.bootstrapOwnerRoot);
+  if (sentryP2MRAddress(opening.root, hrp) !== expectedAddress)
+    fail('COLLATERAL_MISMATCH', 'The cold key does not match the reviewed collateral address');
+  const secret = fromHex(key.secretKey, 'cold key', 48);
+  try {
+    return await signColdOpening(secret, shrincsSentryOpeningKey(key.publicKey), opening, digestHex);
+  } finally {
+    secret.fill(0);
+  }
+}
+
+async function signColdOpening(secret: Uint8Array, publicKey: Uint8Array, opening: ShrincsSentryOpening, digestHex: string) {
+  const { shrincsKeyOrSignature, verifyShrincs } = await import('./shrincs-verifier.js');
+  const digest = fromHex(digestHex, 'spend digest', 32);
+  const signature = await shrincsKeyOrSignature('collateral', secret, digest, publicKey);
+  if (!await verifyShrincs('collateral', publicKey, digest, signature))
+    fail('INVALID_SIGNATURE', 'Invalid cold collateral signature');
+  return {
+    leafHash: hex(taggedHash('TapLeaf', Uint8Array.of(SHRINCS_PAYMENT_LEAF_VERSION), vector(fromHex(opening.leafScript)))),
+    witness: [hex(signature), hex(publicKey), opening.leafScript, opening.controlBlock],
+  };
+}
+
 /** Derive the public descriptor from a Core bound cold backup, without exposing its secret. */
 export async function boundCollateralDescriptorFromBackup(
   encoded: string, genesisHash: string, hrp: string
@@ -565,12 +621,7 @@ export async function signBoundCollateralSpendDigest(
     if (descriptor.address !== expectedAddress)
       fail('COLLATERAL_MISMATCH', 'The cold backup does not match the reviewed collateral address');
     const opening = shrincsBoundCollateralOpening(genesisHash, descriptor.bootstrapOwnerRoot, hex(publicKey));
-    const { shrincsKeyOrSignature } = await import('./shrincs-verifier.js');
-    const signature = await shrincsKeyOrSignature('collateral', secret, fromHex(digestHex, 'spend digest', 32), publicKey);
-    return {
-      leafHash: hex(taggedHash('TapLeaf', Uint8Array.of(SHRINCS_PAYMENT_LEAF_VERSION), vector(fromHex(opening.leafScript)))),
-      witness: [hex(signature), hex(publicKey), opening.leafScript, opening.controlBlock],
-    };
+    return signColdOpening(secret, publicKey, opening, digestHex);
   });
 }
 
@@ -584,7 +635,8 @@ async function withRoleBackup<T>(
   const prefix = 'syspqkey2:';
   const voting = role === 'voting';
   if (typeof encoded !== 'string' || !encoded.startsWith(prefix) || encoded !== encoded.toLowerCase()) invalid();
-  const bytes = fromHex(encoded.slice(prefix.length), 'Core SHRINCS backup', voting ? 123 : 155);
+  const payload = encoded.slice(prefix.length);
+  const bytes = fromHex(payload, 'Core SHRINCS backup', !voting && payload.length === 310 ? 155 : 123);
   let secret: Uint8Array | undefined;
   try {
     const genesis = hashBytes(genesisHash, 'genesis hash');
@@ -614,6 +666,7 @@ async function withBoundCollateralBackup<T>(
   use: (secret: Uint8Array, publicKey: Uint8Array, descriptor: { coldKeyCommitment: string; bootstrapOwnerRoot: string; address: string }) => T | Promise<T>
 ): Promise<T> {
   return withRoleBackup(encoded, genesisHash, 'collateral', (seed, key, owner) => {
+    if (owner.length !== 32) fail('INVALID_BACKUP', 'Expected a bound cold collateral backup');
     const bootstrapOwnerRoot = hex(owner);
     const opening = shrincsBoundCollateralOpening(genesisHash, bootstrapOwnerRoot, hex(key));
     return use(seed, key, {
