@@ -17,8 +17,8 @@ Sentry can ship independently. Release Keyring last.
 | --- | --- | --- |
 | `@sidhujag/sysweb3-network` | 2.0.3 | Independent |
 | `@sidhujag/sysweb3-utils` | 1.1.285 | Network and syscoinjs-lib |
-| `@sidhujag/sysweb3-sentry` | 0.1.6 | Independent |
-| `@sidhujag/sysweb3-keyring` | 2.1.28 | Core, Network, Utils, Sentry and syscoinjs-lib |
+| `@sidhujag/sysweb3-sentry` | 0.1.7 | Independent |
+| `@sidhujag/sysweb3-keyring` | 2.1.29 | Core, Network, Utils, Sentry and syscoinjs-lib |
 
 ## Prepare one archive
 
