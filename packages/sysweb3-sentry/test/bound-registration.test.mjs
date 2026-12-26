@@ -447,3 +447,44 @@ test('the mined Core registration opens a valid compact owner proof without enab
   assert.throws(() => reviewSentryManagementOperation(request, context));
   assert.equal(await verifySentryManagementOperation(request, context), false);
 });
+
+test('cold backup import preserves the exact Core collateral leaf and signs only that funding address', async () => {
+  const { importSentryCollateralBackup, boundCollateralDescriptorFromBackup, shrincsCollateralOpening,
+    sentryP2MRAddress, sentryP2MRRoot, signSentryCollateralSpendDigest } = await import('../dist/index.js');
+  const master = Buffer.alloc(32, 21);
+  const genesis = Buffer.from(reverse(GENESIS), 'hex');
+  const seed = createHmac('sha512', master).update('SYS_WALLET_SHRINCS_COLD_V1').update(genesis).digest().subarray(0, 48);
+  const pub = await shrincsKeyOrSignature('collateral', seed);
+  const encode = (extra, role = 4) => {
+    const bytes = Buffer.concat([Buffer.from('5350514b0202', 'hex'), Buffer.of(role), pub, master, genesis, extra]);
+    const check = createHash('sha256').update(createHash('sha256').update(bytes).digest()).digest().subarray(0, 4);
+    return 'syspqkey2:' + Buffer.concat([bytes, check]).toString('hex');
+  };
+  for (const binding of [Buffer.alloc(0), Buffer.alloc(32, 22)]) {
+    const backup = encode(binding);
+    const key = await importSentryCollateralBackup(backup, GENESIS);
+    assert.equal(key.bootstrapOwnerRoot, binding.toString('hex') || undefined);
+    const opening = shrincsCollateralOpening(GENESIS, key.publicKey, key.bootstrapOwnerRoot);
+    const address = sentryP2MRAddress(opening.root, 'tsys');
+    if (binding.length) assert.equal(address, (await boundCollateralDescriptorFromBackup(backup, GENESIS, 'tsys')).address);
+    else {
+      assert.equal(opening.root, sentryP2MRRoot(GENESIS, 'collateral', key.publicKey));
+      await assert.rejects(boundCollateralDescriptorFromBackup(backup, GENESIS, 'tsys'));
+    }
+    const digest = Buffer.alloc(32, 7);
+    const sign = (k, to = address) => signSentryCollateralSpendDigest(k, GENESIS, 'tsys', digest.toString('hex'), to);
+    const { witness } = await sign(key);
+    assert.deepEqual(witness.map(p => p.length / 2), [5777, 48, binding.length ? 101 : 67, 33]);
+    assert.equal(witness[2], opening.leafScript);
+    assert.equal(await verifyShrincs('collateral', pub, digest, Buffer.from(witness[0], 'hex')), true);
+    await assert.rejects(sign(key, sentryP2MRAddress(opening.root, 'sys')));
+    await assert.rejects(sign({ ...key, bootstrapOwnerRoot: '1a'.repeat(32) }));
+    await assert.rejects(sign({ ...key, role: 'voting' }));
+    await assert.rejects(sign({ ...key, secretKey: '11'.repeat(48) }));
+    await assert.rejects(importSentryCollateralBackup(backup, '33'.repeat(32)));
+    await assert.rejects(importSentryCollateralBackup(encode(binding, 1), GENESIS));
+    await assert.rejects(importSentryCollateralBackup(backup.slice(0, -2) + (backup.endsWith('00') ? '01' : '00'), GENESIS));
+  }
+  await assert.rejects(importSentryCollateralBackup(encode(Buffer.alloc(32)), GENESIS));
+  await assert.rejects(importSentryCollateralBackup(encode(Buffer.alloc(31)), GENESIS));
+});

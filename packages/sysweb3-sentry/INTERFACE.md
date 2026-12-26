@@ -289,3 +289,18 @@ backup and derives only the role-specific voting key. A legacy response uses a 6
 For mode 3 the cold custodian generates a bound collateral address in Core and supplies the public cold key commitment and bootstrap owner root. The bootstrap wallet reviews the confirmed output, signs the exact registration transaction and installs a fresh live owner key. It keeps its owner master for later management. Registration leaves the collateral unspent. Only the cold wallet can spend it. The SDK exposes `boundCollateralDescriptorFromBackup` and `signBoundCollateralSpendDigest` for a custodian implementing the cold spending path. Pali uses its owner master and ordinary P2MR payment account for registration approvals and fees.
 
 For every internally funded P2MR registration, pass the new destination’s `fundingCollateralKeyCommitment` to `buildSentryRegistration`. Core mode 4 carries the commitment in the transaction and the SDK checks it against the designated collateral output and chain genesis. Include `fundingOutpoint` to select a specific PAYMENT coin. Omit it for ordinary coin selection. Cold commitments use Core RPC display order. Owner roots use raw 32-byte witness-program order.
+
+## Pre-activation P2MR v1
+
+Payment commitments use `Syscoin/P2MR/SHRINCS/PaymentKey/v1` with serialized
+genesis and public key. Signatures use `SYS_P2MR_SHRINCS_PAYMENT_SPEND_V1`.
+Update clients and rederive payment addresses together before funding this
+profile. Never reset signing reservations when an address changes.
+
+`importSentryCollateralBackup` checks the Core v2 role, genesis, checksum and
+derived public key. Preserve the optional `bootstrapOwnerRoot` under the
+same authenticated encryption as the key. The original registration root
+remains necessary after an owner rotation. `shrincsCollateralOpening` builds
+the 67-byte or 101-byte leaf. `signSentryCollateralSpendDigest` signs only
+the matching funding address with a stateless collateral signature. Wallets
+must verify the parent, amount, destination and fee before passing a digest.

@@ -24,6 +24,8 @@ export interface SentryAuthorityKey {
   scheme: SentryAuthorityScheme;
   publicKey: string;
   secretKey: string;
+  /** Only bound cold collateral keeps the registration-time owner root. */
+  bootstrapOwnerRoot?: string;
 }
 export interface SentryNetworkEncoding {
   bech32Hrp: string;

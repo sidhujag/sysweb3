@@ -17,7 +17,7 @@ const sha = bytes => createHash('sha256').update(bytes).digest();
 const tagged = (name, ...parts) => sha(Buffer.concat([sha(name), sha(name), ...parts]));
 function independentOpening(genesis) {
   const bytes = Buffer.from(genesis, 'hex').reverse();
-  const commitment = tagged('Syscoin/P2MR/SHRINCS/PaymentKey/dev', bytes, Buffer.from(pk, 'hex'));
+  const commitment = tagged('Syscoin/P2MR/SHRINCS/PaymentKey/v1', bytes, Buffer.from(pk, 'hex'));
   const script = Buffer.concat([Buffer.of(0x53, 32), bytes, Buffer.of(32), commitment, Buffer.of(0xac)]);
   const leaf = tagged('TapLeaf', Buffer.of(0xc4, script.length), script);
   const sibling = tagged('TapLeaf', Buffer.of(0xc0, 1, 0x6a));
